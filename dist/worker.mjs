@@ -151,7 +151,7 @@ var ENV = {
 
 // src/worker/adapter.ts
 import { execFile as execFile2, execFileSync } from "node:child_process";
-import { existsSync as existsSync2 } from "node:fs";
+import { existsSync as existsSync3 } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
 import { delimiter, dirname, join as join3, posix as posix3, win32 as win323 } from "node:path";
 
@@ -283,6 +283,7 @@ function callerIs(handle) {
 
 // src/worker/hooks.ts
 import { execFile } from "node:child_process";
+import { existsSync as existsSync2, readFileSync as readFileSync2 } from "node:fs";
 import { posix as posix2, win32 as win322 } from "node:path";
 import { promisify } from "node:util";
 
@@ -995,7 +996,7 @@ function confirmsBrief(conversation, after, quote) {
   });
 }
 
-// ../../orca-ensemble/node_modules/zod/v4/core/util.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -1851,7 +1852,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../orca-ensemble/node_modules/zod/v4/core/core.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -1969,7 +1970,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../orca-ensemble/node_modules/zod/v4/core/errors.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2084,7 +2085,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// ../../orca-ensemble/node_modules/zod/v4/core/parse.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2232,7 +2233,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// ../../orca-ensemble/node_modules/zod/v4/core/regexes.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2290,7 +2291,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// ../../orca-ensemble/node_modules/zod/v4/core/checks.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2610,7 +2611,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../orca-ensemble/node_modules/zod/v4/core/doc.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -2651,14 +2652,14 @@ ${content.join("\n")}
   }
 };
 
-// ../../orca-ensemble/node_modules/zod/v4/core/versions.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// ../../orca-ensemble/node_modules/zod/v4/core/schemas.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4070,7 +4071,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// ../../orca-ensemble/node_modules/zod/v4/core/memoizer.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4344,7 +4345,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../orca-ensemble/node_modules/zod/v4/locales/en.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4469,7 +4470,7 @@ function en_default() {
   };
 }
 
-// ../../orca-ensemble/node_modules/zod/v4/core/registries.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4517,7 +4518,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../orca-ensemble/node_modules/zod/v4/core/api.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5025,7 +5026,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// ../../orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5555,7 +5556,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6303,7 +6304,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// ../../orca-ensemble/node_modules/zod/v4/classic/errors.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6348,7 +6349,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../orca-ensemble/node_modules/zod/v4/classic/parse.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6362,7 +6363,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../orca-ensemble/node_modules/zod/v4/classic/schemas.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -8197,18 +8198,49 @@ function takeHookLaunchNote(launchId) {
   hookLaunchNotes.delete(launchId);
   return entry.note;
 }
+function windowsProgram(command, env, fs = { exists: existsSync2, read: (path) => readFileSync2(path, "utf8") }) {
+  const value = (name2) => {
+    const key2 = Object.keys(env).filter((entry) => entry.toUpperCase() === name2 && env[entry] !== void 0).sort()[0];
+    return key2 ? env[key2] : void 0;
+  };
+  const extensions = (value("PATHEXT") || ".COM;.EXE;.BAT;.CMD").split(";").map((ext) => ext.trim().toLowerCase()).filter(Boolean);
+  const names = extensions.includes(win322.extname(command).toLowerCase()) ? [command] : extensions.map((ext) => command + ext);
+  const dirs = /[\\/]/.test(command) ? [""] : (value("PATH") ?? "").split(";").map((dir) => dir.trim().replace(/^"(.*)"$/, "$1")).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name2 of names) {
+      const file = dir ? win322.join(dir, name2) : name2;
+      if (!fs.exists(file)) continue;
+      const ext = win322.extname(file).toLowerCase();
+      if (ext === ".exe" || ext === ".com") return file;
+      if (ext !== ".cmd" && ext !== ".bat") return null;
+      let shim;
+      try {
+        shim = fs.read(file);
+      } catch {
+        return null;
+      }
+      const target = shim.match(/"%(?:~dp0|dp0%)\\?([^"%]+?\.exe)"/i)?.[1];
+      const program = target ? win322.join(win322.dirname(file), target) : null;
+      return program && fs.exists(program) ? program : null;
+    }
+  }
+  return null;
+}
 async function defaultSeedOpenCodeSession(input) {
   const deadline = Date.now() + Math.max(200, input.timeoutMs ?? OPENCODE_HOOK_BUDGET_MS);
   const remaining = () => Math.max(100, deadline - Date.now() - 75);
-  const baseOptions = { cwd: input.cwd ?? void 0, env: { ...process.env, ...input.env } };
+  const env = { ...process.env, ...input.env };
+  const program = process.platform === "win32" ? windowsProgram(input.executable, env) : input.executable;
+  if (!program) return { sessionId: null, note: "model", error: `no ${input.executable}.exe to run on PATH` };
+  const baseOptions = { cwd: input.cwd ?? void 0, env, windowsHide: true };
   const api = async (method, path, data) => {
     const args = ["api", method, path, ...data ? ["--data", JSON.stringify(data)] : []];
-    const result = await execFileAsync(input.executable, args, { ...baseOptions, timeout: remaining() });
+    const result = await execFileAsync(program, args, { ...baseOptions, timeout: remaining() });
     return JSON.parse(result.stdout);
   };
   try {
     if (posix2.basename(input.executable) !== "opencode2") {
-      const version2 = await execFileAsync(input.executable, ["--version"], { ...baseOptions, timeout: remaining() });
+      const version2 = await execFileAsync(program, ["--version"], { ...baseOptions, timeout: remaining() });
       if (!/^(opencode v)?2[.]/m.test(version2.stdout.trim())) return { sessionId: null };
     }
     const [requested, rawVariant] = input.model?.split("#", 2) ?? [];
@@ -8348,7 +8380,7 @@ ${PLUGIN_MESSAGE_PREFIX} ${made.note}` : "");
     next.splice(optionsEnd, 0, ...added("--append-system-prompt", systemPrompt));
     at += 2;
   }
-  if (os !== "win32" && (event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix2.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
+  if ((event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix2.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
     const seeded = await seedWithBudget(seed, { executable: words[0], cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort });
     if (seeded.sessionId) {
@@ -8437,20 +8469,20 @@ function cliBeside(execPath, os = platform()) {
   const name2 = orcaCliName(os);
   if (os === "win32") {
     const cli = join3(dirname(execPath), "resources", "bin", name2);
-    return existsSync2(cli) ? cli : null;
+    return existsSync3(cli) ? cli : null;
   }
   const marker = ".app/Contents/";
   const at = execPath.indexOf(marker);
   if (at >= 0) {
     const cli = join3(execPath.slice(0, at + marker.length), "Resources", "bin", name2);
-    if (existsSync2(cli)) return cli;
+    if (existsSync3(cli)) return cli;
   }
   for (let dir = dirname(execPath), depth = 0; depth < 5; dir = dirname(dir), depth += 1) {
-    for (const candidate of [join3(dir, "resources", "bin", name2), join3(dir, "bin", name2)]) if (existsSync2(candidate)) return candidate;
+    for (const candidate of [join3(dir, "resources", "bin", name2), join3(dir, "bin", name2)]) if (existsSync3(candidate)) return candidate;
   }
   if (os === "linux") {
     const launcher = join3(dirname(execPath), "resources", "bin", LINUX_LAUNCHER);
-    if (existsSync2(launcher)) return launcher;
+    if (existsSync3(launcher)) return launcher;
   }
   return null;
 }
@@ -8461,7 +8493,7 @@ function cliMissing(os = platform()) {
 }
 function cliFromEnv(env = process.env, os = platform()) {
   const name2 = orcaCliName(os);
-  for (const candidate of [env.ORCA_CLI_COMMAND, env.ORCA_CLI_BIN_DIR ? join3(env.ORCA_CLI_BIN_DIR, name2) : null]) if (candidate && existsSync2(candidate)) return candidate;
+  for (const candidate of [env.ORCA_CLI_COMMAND, env.ORCA_CLI_BIN_DIR ? join3(env.ORCA_CLI_BIN_DIR, name2) : null]) if (candidate && existsSync3(candidate)) return candidate;
   return null;
 }
 function cliOnPath(env = process.env, os = platform()) {
@@ -8470,7 +8502,7 @@ function cliOnPath(env = process.env, os = platform()) {
   for (const dir of (env.PATH ?? "").split(delimiter)) {
     if (!dir) continue;
     const candidate = join3(dir, name2);
-    if (existsSync2(candidate)) return candidate;
+    if (existsSync3(candidate)) return candidate;
   }
   return null;
 }
@@ -8490,7 +8522,7 @@ function cliCommand(cli, args, profile, os = platform(), env = process.env) {
 }
 function listModelsCommand(agent, os = platform(), env = process.env, line = `${agent} --list-models`) {
   if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", line] };
-  const shell = env.SHELL && existsSync2(env.SHELL) ? env.SHELL : "/bin/zsh";
+  const shell = env.SHELL && existsSync3(env.SHELL) ? env.SHELL : "/bin/zsh";
   return { file: shell, args: ["-lc", line] };
 }
 var OrcaAdapter = class _OrcaAdapter {
@@ -8731,7 +8763,7 @@ var OrcaAdapter = class _OrcaAdapter {
   async launchOnce(input) {
     const surface = input.surface ?? "terminal";
     const marker = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/);
-    const hookModel = platform() !== "win32" && input.agent === "opencode2" && surface === "terminal" && !!marker;
+    const hookModel = input.agent === "opencode2" && surface === "terminal" && !!marker;
     const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", input.prompt];
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
@@ -8793,7 +8825,7 @@ var OrcaAdapter = class _OrcaAdapter {
   async createWorkspaceOnce(input) {
     const surface = input.surface ?? "terminal";
     const marker = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/);
-    const hookModel = platform() !== "win32" && input.agent === "opencode2" && surface === "terminal" && !!marker;
+    const hookModel = input.agent === "opencode2" && surface === "terminal" && !!marker;
     const args = ["worktree", "create", "--repo", `path:${input.projectPath}`, "--name", input.name, "--agent", input.agent, "--surface", surface, "--prompt", input.prompt, "--activate"];
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
@@ -8934,7 +8966,7 @@ var OrcaAdapter = class _OrcaAdapter {
 };
 
 // src/worker/api.ts
-import { existsSync as existsSync3 } from "node:fs";
+import { existsSync as existsSync4 } from "node:fs";
 import { mkdir as mkdir2, writeFile as writeFile3 } from "node:fs/promises";
 import { join as join7 } from "node:path";
 
@@ -11664,7 +11696,7 @@ async function runReportFile(lead, runId) {
   const relative = `.agents/runs/${runId}.team-run.json`;
   await mkdir2(join7(lead.path, ".agents", "runs"), { recursive: true });
   const ignore = join7(lead.path, ".agents", ".gitignore");
-  if (!existsSync3(ignore)) await writeFile3(ignore, "# Ensemble plugin: run report links are local; team files are shared.\nruns/\n").catch(() => void 0);
+  if (!existsSync4(ignore)) await writeFile3(ignore, "# Ensemble plugin: run report links are local; team files are shared.\nruns/\n").catch(() => void 0);
   await writeFile3(join7(lead.path, relative), JSON.stringify({ agentTeamRun: runId, note: "Opens the Ensemble run report. The run itself is kept by the plugin." }, null, 2) + "\n");
   return relative;
 }
@@ -11901,7 +11933,7 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       const settings = await deps.settings();
       const lang = toLanguage(language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
       let file = `${TEAMS_DIR}/${teamFileName(name2 || "team")}`;
-      for (let index = 2; existsSync3(join7(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
+      for (let index = 2; existsSync4(join7(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents() ?? KNOWN_AGENTS);
       await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
@@ -12334,7 +12366,7 @@ ${CLIENT_HELP}`);
 }
 
 // src/worker/client-install.ts
-import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync2, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname as dirname2, join as join8 } from "node:path";
 function writeCurrent(home2, info) {
   const file = currentFile(home2);
@@ -12348,7 +12380,7 @@ function writeCurrent(home2, info) {
 function removeCurrent(home2, pid) {
   try {
     const file = currentFile(home2);
-    if (JSON.parse(readFileSync2(file, "utf8")).pid === pid) unlinkSync(file);
+    if (JSON.parse(readFileSync3(file, "utf8")).pid === pid) unlinkSync(file);
   } catch {
   }
 }
@@ -12375,7 +12407,7 @@ function installClientCommand(home2) {
 }
 
 // src/worker/listen.ts
-import { chmodSync as chmodSync2, existsSync as existsSync4, lstatSync as lstatSync2, mkdirSync as mkdirSync3, statSync, unlinkSync as unlinkSync2 } from "node:fs";
+import { chmodSync as chmodSync2, existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync3, statSync, unlinkSync as unlinkSync2 } from "node:fs";
 import { connect } from "node:net";
 import { homedir as homedir4 } from "node:os";
 import { dirname as dirname3, sep } from "node:path";
@@ -12436,7 +12468,7 @@ function listenWhenFree(server, path, log, attempts = 60, delayMs = 1e3) {
     const owner = socketOwner(path);
     if (owner === "foreign") return log(`agent-team socket: ${path} belongs to another user; not serving it`);
     if (owner === "none") {
-      if (existsSync4(path)) return log(`agent-team socket: ${path} is not a socket; not serving it`);
+      if (existsSync5(path)) return log(`agent-team socket: ${path} is not a socket; not serving it`);
       return void server.listen(path);
     }
     const probe = connect(path);
