@@ -123,7 +123,6 @@ describe("launch refusals", () => {
   });
 
   it("omits --model for opencode2 terminal launches and reports unapplied settings when session seeding fails", async () => {
-    if (process.platform === "win32") return;
     const dir = mkdtempSync(join(tmpdir(), "oat-launch-"));
     try {
       const store = new Store(dir);
