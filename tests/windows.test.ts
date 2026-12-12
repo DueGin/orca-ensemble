@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runOrca } from "../src/cli/orca-cli";
 import { cliBeside, cliCommand, cliFromEnv, cliMissing, terminalGone, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
-import { onAgentLaunch, onAgentPrompt, type HookDeps } from "../src/worker/hooks";
+import { onAgentLaunch, onAgentPrompt, shellQuote, shellWords, takeHookLaunchNote, windowsProgram, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
 import { Store } from "../src/worker/store";
 import { baseName, commandLineTooLong, dataDir, isWslPath, orcaCliName, rootKey, socketPath } from "../src/shared/paths";
@@ -403,5 +403,57 @@ describe("the launch hook on Windows", () => {
     expect(store.member("t2")).toBeFalsy();
     for (const path of ["C:\\repo", "\\\\server\\wsl$\\repo", "\\\\wslhost\\share", "\\\\?\\C:\\wsl$\\repo", "\\\\.\\pipe\\wsl$\\x"]) expect(isWslPath(path)).toBe(false);
     expect(isWslPath(null)).toBe(false);
+  });
+
+  // #27: OpenCode 2's `--standalone` server can start with no models; a `--prompt` that submits at once then fails with
+  // "Model unavailable" on a catalog default. The session is prepared on the background server, as on macOS and Linux.
+  it("prepares an OpenCode 2 session before the terminal attaches, as on macOS and Linux", async () => {
+    const seedOpenCodeSession = vi.fn(async () => ({ sessionId: "ses_win", submitted: true }));
+    await store.addLaunch({ id: "L0000AC27", kind: "member", prompt: "the task", systemPrompt: "", member: { leadTerminalId: "lead1", role: "writer", agent: "opencode2", title: "writer#1" }, model: "opencode-go/deepseek-v4.1-flash", createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch({ ...deps(), seedOpenCodeSession }, {
+      agent: "opencode2", workspaceId: "p::C:\\repo", terminalId: "t_oc2", command: `opencode2 --standalone --auto --prompt ${shellQuote("[ensemble:L0000AC27]\nthe task")}`, env: {},
+    });
+    expect(seedOpenCodeSession).toHaveBeenCalledWith(expect.objectContaining({ executable: "opencode2", cwd: "C:\\repo", model: "opencode-go/deepseek-v4.1-flash", prompt: "the task" }));
+    expect(shellWords(event.command)).toEqual(["opencode2", "--auto", "--session", "ses_win"]);
+    expect(takeHookLaunchNote("L0000AC27")).toBeNull();
+  });
+});
+
+describe("the program an OpenCode command runs on Windows", () => {
+  const files = (entries: Record<string, string>) => ({
+    exists: (path: string) => Object.keys(entries).some((file) => file.toLowerCase() === path.toLowerCase()),
+    read: (path: string) => {
+      const file = Object.keys(entries).find((entry) => entry.toLowerCase() === path.toLowerCase());
+      if (file === undefined) throw new Error(`ENOENT ${path}`);
+      return entries[file]!;
+    },
+  });
+  const npmShim = (target: string) => `@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n"%dp0%\\${target}"   %*\r\n`;
+
+  it("runs the .exe an npm shim starts, as `npm install --prefix` puts opencode2.cmd on PATH", () => {
+    const bin = "C:\\tools\\orca-opencode2\\node_modules\\.bin";
+    const fs = files({ [`${bin}\\opencode2.cmd`]: npmShim("..\\@opencode\\cli\\bin\\opencode.exe"), "C:\\tools\\orca-opencode2\\node_modules\\@opencode\\cli\\bin\\opencode.exe": "" });
+    expect(windowsProgram("opencode2", { Path: `C:\\Windows;"${bin}"`, PATHEXT: ".COM;.EXE;.BAT;.CMD" }, fs)).toBe("C:\\tools\\orca-opencode2\\node_modules\\@opencode\\cli\\bin\\opencode.exe");
+    // A global install's shim, in an older `%~dp0` form.
+    const global = files({ "C:\\Users\\me\\AppData\\Roaming\\npm\\opencode2.cmd": `@"%~dp0\\node_modules\\@opencode\\cli\\bin\\opencode.exe"   %*\r\n`, "C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@opencode\\cli\\bin\\opencode.exe": "" });
+    expect(windowsProgram("opencode2", { PATH: "C:\\Users\\me\\AppData\\Roaming\\npm" }, global)).toBe("C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@opencode\\cli\\bin\\opencode.exe");
+  });
+
+  it("takes the first match on PATH, an .exe as it is", () => {
+    const fs = files({ "C:\\scoop\\shims\\opencode2.exe": "", "C:\\later\\opencode2.cmd": npmShim("opencode.exe"), "C:\\later\\opencode.exe": "" });
+    expect(windowsProgram("opencode2", { PATH: "C:\\scoop\\shims;C:\\later" }, fs)).toBe("C:\\scoop\\shims\\opencode2.exe");
+    expect(windowsProgram("C:\\scoop\\shims\\opencode2", {}, fs)).toBe("C:\\scoop\\shims\\opencode2.exe");
+  });
+
+  it("reads the PATH key Node's spawn would keep when two differ in case", () => {
+    const fs = files({ "C:\\b\\opencode2.exe": "", "C:\\a\\opencode2.exe": "" });
+    expect(windowsProgram("opencode2", { Path: "C:\\a", PATH: "C:\\b" }, fs)).toBe("C:\\b\\opencode2.exe");
+  });
+
+  it("gives null rather than cmd.exe for a script it can't map to an .exe, or a command that isn't there", () => {
+    const fs = files({ "C:\\bin\\opencode2.cmd": "@node \"%~dp0\\opencode.js\" %*\r\n", "C:\\gone\\opencode2.cmd": npmShim("missing\\opencode.exe") });
+    expect(windowsProgram("opencode2", { PATH: "C:\\bin" }, fs)).toBeNull();
+    expect(windowsProgram("opencode2", { PATH: "C:\\gone" }, fs)).toBeNull();
+    expect(windowsProgram("opencode2", { PATH: "C:\\nowhere" }, fs)).toBeNull();
   });
 });

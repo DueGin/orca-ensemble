@@ -2,6 +2,7 @@
 // real prompt and, for Claude, its standing instructions as an appended system prompt; and a new agent whose first
 // prompt starts with `@team` becomes a team's lead, which is how a native "new session" turns into a team session.
 import { execFile } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { promisify } from "node:util";
 import { cliModelArgs, FULL_ACCESS_ARGS, withFullAccess } from "../shared/agents";
@@ -183,18 +184,58 @@ export function takeHookLaunchNote(launchId: string | null | undefined): LaunchN
   return entry.note;
 }
 
+/**
+ * The program to run for a command on Windows, where `execFile` starts only an .exe or .com: the first match on the
+ * environment's PATH by PATHEXT, as the terminal finds it, or the .exe an npm .cmd shim starts (OpenCode 2's
+ * `@opencode/cli` puts `opencode2.cmd` on PATH for `bin\opencode.exe`). Null for anything else, rather than going through
+ * cmd.exe, which would read the prompt in `--data` as a command line.
+ */
+export function windowsProgram(command: string, env: Record<string, string | undefined>, fs: { exists(path: string): boolean; read(path: string): string } = { exists: existsSync, read: (path) => readFileSync(path, "utf8") }): string | null {
+  // Keys differ only in case on Windows; Node's spawn keeps the first in sorted order, so read that one.
+  const value = (name: string) => {
+    const key = Object.keys(env).filter((entry) => entry.toUpperCase() === name && env[entry] !== undefined).sort()[0];
+    return key ? env[key] : undefined;
+  };
+  const extensions = (value("PATHEXT") || ".COM;.EXE;.BAT;.CMD").split(";").map((ext) => ext.trim().toLowerCase()).filter(Boolean);
+  const names = extensions.includes(win32.extname(command).toLowerCase()) ? [command] : extensions.map((ext) => command + ext);
+  const dirs = /[\\/]/.test(command) ? [""] : (value("PATH") ?? "").split(";").map((dir) => dir.trim().replace(/^"(.*)"$/, "$1")).filter(Boolean);
+  for (const dir of dirs) {
+    for (const name of names) {
+      const file = dir ? win32.join(dir, name) : name;
+      if (!fs.exists(file)) continue;
+      const ext = win32.extname(file).toLowerCase();
+      if (ext === ".exe" || ext === ".com") return file;
+      if (ext !== ".cmd" && ext !== ".bat") return null;
+      let shim: string;
+      try {
+        shim = fs.read(file);
+      } catch {
+        return null;
+      }
+      // npm's shim: "%dp0%\..\@opencode\cli\bin\opencode.exe"   %*  (older ones: "%~dp0\...").
+      const target = shim.match(/"%(?:~dp0|dp0%)\\?([^"%]+?\.exe)"/i)?.[1];
+      const program = target ? win32.join(win32.dirname(file), target) : null;
+      return program && fs.exists(program) ? program : null;
+    }
+  }
+  return null;
+}
+
 async function defaultSeedOpenCodeSession(input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; timeoutMs?: number }): Promise<{ sessionId: string | null; submitted?: boolean; note?: LaunchNote; error?: string }> {
   const deadline = Date.now() + Math.max(200, input.timeoutMs ?? OPENCODE_HOOK_BUDGET_MS);
   const remaining = () => Math.max(100, deadline - Date.now() - 75);
-  const baseOptions = { cwd: input.cwd ?? undefined, env: { ...process.env, ...input.env } };
+  const env = { ...process.env, ...input.env };
+  const program = process.platform === "win32" ? windowsProgram(input.executable, env) : input.executable;
+  if (!program) return { sessionId: null, note: "model", error: `no ${input.executable}.exe to run on PATH` };
+  const baseOptions = { cwd: input.cwd ?? undefined, env, windowsHide: true };
   const api = async (method: string, path: string, data?: object): Promise<unknown> => {
     const args = ["api", method, path, ...(data ? ["--data", JSON.stringify(data)] : [])];
-    const result = await execFileAsync(input.executable, args, { ...baseOptions, timeout: remaining() });
+    const result = await execFileAsync(program, args, { ...baseOptions, timeout: remaining() });
     return JSON.parse(result.stdout);
   };
   try {
     if (posix.basename(input.executable) !== "opencode2") {
-      const version = await execFileAsync(input.executable, ["--version"], { ...baseOptions, timeout: remaining() });
+      const version = await execFileAsync(program, ["--version"], { ...baseOptions, timeout: remaining() });
       if (!/^(opencode v)?2[.]/m.test(version.stdout.trim())) return { sessionId: null };
     }
     const [requested, rawVariant] = input.model?.split("#", 2) ?? [];
@@ -345,7 +386,9 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     next.splice(optionsEnd, 0, ...added("--append-system-prompt", systemPrompt));
     at += 2;
   }
-  if (os !== "win32" && (event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
+  // On Windows too: there Orca's `--standalone` server can still have an empty model list when `--prompt` submits, and
+  // OpenCode falls back to a catalog default the account can't use (#27).
+  if ((event.agent === "opencode2" || event.agent === "opencode") && (marker || systemPrompt) && /^opencode2?$/.test(posix.basename(words[0] ?? "")) && !next.some((token) => token.value === "--session" || token.value === "-s" || token.value.startsWith("--session="))) {
     const seed = deps.seedOpenCodeSession ?? defaultSeedOpenCodeSession;
     const seeded = await seedWithBudget(seed, { executable: words[0]!, cwd: workspaceParts(event.workspaceId).path, env, prompt, model: selectedModel, effort: selectedEffort });
     if (seeded.sessionId) {
