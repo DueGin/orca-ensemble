@@ -3,9 +3,10 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { outdatedTaiwanTerms } from "./taiwan-terms";
 import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { handleShim, initCollaboration, onAgentStatus } from "../src/worker/collab";
-import { LAUNCH_MARKER, onAgentLaunch, OPENCODE_HOOK_BUDGET_MS, parseDirective, shellQuote, shellTokens, shellWords, takeHookLaunchNote, type HookDeps } from "../src/worker/hooks";
+import { LAUNCH_MARKER, onAgentLaunch, onAgentPrompt, OPENCODE_HOOK_BUDGET_MS, parseDirective, shellQuote, shellTokens, shellWords, takeHookLaunchNote, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
@@ -892,6 +893,26 @@ describe("the launch hook", () => {
       { value: "a b", source: "a\\ b" },
       { value: "c d", source: "'c d'" },
     ]);
+  });
+
+  it.each([
+    ["missing-team", "zh-TW", "zh-Hant"], ["", "zh-TW", "zh-Hant"],
+    ["missing-team", "zh-CN", "zh"], ["", "zh-CN", "zh"],
+  ] as const)("localizes native fallback for team %s in %s", async (name, locale, language) => {
+    const repo = mkdtempSync(join(tmpdir(), "oat-hant-fallback-"));
+    const request = '保留用户原文：修复 src/login.ts，参数 {"key":"value"}';
+    const event = await onAgentPrompt({ ...deps(), locale: () => locale }, {
+      agent: "claude", terminalId: "hant-fallback", inputKind: "user", prompt: `@team${name ? ` ${name}` : ""}\n${request}`,
+    }, async () => ({ workspaceId: `p::${repo}`, path: repo }));
+    expect(store.lead("hant-fallback")?.language).toBe(language);
+    expect(event?.prompt).toContain(request);
+    expect(event?.prompt).toContain(language === "zh-Hant" ? "請用繁體中文回覆" : "请用简体中文回复");
+    expect(event?.prompt).toContain(language === "zh-Hant"
+      ? (name ? `找不到名為「${name}」的團隊或預設組態` : "未選擇團隊")
+      : (name ? "团队或预设" : "未选择团队"));
+    expect(event?.prompt).not.toContain("No team or preset named");
+    expect(event?.prompt).not.toContain("No team was chosen");
+    if (language === "zh-Hant") expect(event!.prompt.replace(request, "")).not.toMatch(outdatedTaiwanTerms);
   });
 
   it("turns a new agent whose first prompt starts with @team into a lead", async () => {

@@ -92,15 +92,30 @@ export const PLUGIN_MESSAGE_PREFIX = "[ensemble]";
 /** Plugin messages from before the rename to Ensemble start with this. */
 export const LEGACY_MESSAGE_PREFIX = "[agent-team]";
 
-/** Languages the plugin writes agent instructions in; the agents reply in it too. */
-export const PROMPT_LANGUAGES = ["zh", "en"] as const;
+/** Languages the plugin writes agent instructions in; the agents reply in it too. zh-Hant is Traditional Chinese (Taiwan). */
+export const PROMPT_LANGUAGES = ["zh", "en", "zh-Hant"] as const;
 export type PromptLanguage = (typeof PROMPT_LANGUAGES)[number];
 
-/** The prompt language for an app locale such as `zh-CN`: Chinese for Chinese, else English. */
+/**
+ * The prompt language for an app locale: Traditional Chinese for zh-TW, zh-HK, zh-MO and zh-Hant*, Simplified Chinese
+ * for any other Chinese locale, else English.
+ */
 export function languageFromLocale(locale: string | null | undefined): PromptLanguage {
-  return (locale ?? "").toLowerCase().startsWith("zh") ? "zh" : "en";
+  const tag = (locale ?? "").toLowerCase().replace(/_/g, "-");
+  if (!/^zh(-|$)/.test(tag)) return "en";
+  return /^zh-(hant|tw|hk|mo)(-|$)/.test(tag) ? "zh-Hant" : "zh";
 }
 
 export function isPromptLanguage(value: unknown): value is PromptLanguage {
   return typeof value === "string" && (PROMPT_LANGUAGES as readonly string[]).includes(value);
+}
+
+/** Whether a language is Chinese, Simplified or Traditional: for full-width punctuation and the like. */
+export function isChinese(lang: PromptLanguage | null | undefined): boolean {
+  return lang === "zh" || lang === "zh-Hant";
+}
+
+/** The text for a language, given in English, Simplified and Traditional Chinese; English when unset. */
+export function inLanguage<T>(lang: PromptLanguage | null | undefined, en: T, zh: T, zhHant: T): T {
+  return lang === "zh" ? zh : lang === "zh-Hant" ? zhHant : en;
 }

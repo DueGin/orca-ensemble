@@ -2,7 +2,7 @@
 // chips, an auto-growing textarea, and the per-field problem messages.
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { CHAT_OFFERED, surfaceOf, type Surface } from "../../shared/agents";
-import type { PromptLanguage } from "../../shared/modes";
+import { PROMPT_LANGUAGES, type PromptLanguage } from "../../shared/modes";
 import { EFFORTS, KNOWN_AGENTS, MODEL_SUGGESTIONS } from "../../shared/team";
 import { t } from "../i18n";
 import { Icon, Segmented } from "../kit";
@@ -369,11 +369,13 @@ export function FolderChips({ folders, onChange, invalid }: { folders: string[];
 
 export type LanguageChoice = "auto" | PromptLanguage;
 
-/** The language choices: Orca's (unset), Chinese, English. */
+/** Each language in its own script, so it reads the same whatever the UI language. */
+export const LANGUAGE_NAMES: Record<PromptLanguage, string> = { zh: "中文（简体）", "zh-Hant": "繁體中文（台灣）", en: "English" };
+
+/** The language choices: Orca's (unset), Chinese, Traditional Chinese, English. */
 export const languageOptions = (): { value: LanguageChoice; label: string }[] => [
   { value: "auto", label: t("editor.languageAuto") },
-  { value: "zh", label: "中文" },
-  { value: "en", label: "English" },
+  ...PROMPT_LANGUAGES.map((value) => ({ value, label: LANGUAGE_NAMES[value] })),
 ];
 
 /** Small icon button for card tools. */

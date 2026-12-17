@@ -2,12 +2,13 @@
 // user's request; or make an agent already running here the lead; or use @team in Orca's own new-agent box.
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { useTeamFiles } from "./team-files";
-import { TEAM_MODES, type PromptLanguage, type TeamMode } from "../../shared/modes";
+import { PROMPT_LANGUAGES, TEAM_MODES, type PromptLanguage, type TeamMode } from "../../shared/modes";
 import { runtimeLabel, teamTitle, type Team } from "../../shared/team";
 import type { AppState, StartInput } from "../../shared/views";
 import { t } from "../i18n";
 import { AutoText, Badge, Button, Empty, Field, Icon, Segmented, Spinner } from "../kit";
 import { call } from "../orca";
+import { LANGUAGE_NAMES } from "../team/controls";
 
 type Choice = { key: string; label: string; team: Team; source: StartInput["team"]; kind: "file" | "preset" };
 
@@ -108,7 +109,7 @@ export function StartTab({ state, onStarted }: { state: AppState; onStarted(term
 
       <div className="stack" style={{ "--gap": "6px" } as CSSProperties}>
         <span className="label">{t("app.start.language")}</span>
-        <Segmented<PromptLanguage | "auto"> stretch value={language} onChange={setLanguage} options={[{ value: "auto", label: t("app.start.languageAuto") }, { value: "zh", label: "中文" }, { value: "en", label: "English" }]} />
+        <Segmented<PromptLanguage | "auto"> stretch value={language} onChange={setLanguage} options={[{ value: "auto", label: t("app.start.languageAuto") }, ...PROMPT_LANGUAGES.map((value) => ({ value, label: LANGUAGE_NAMES[value] }))]} />
       </div>
 
       {error ? <div className="callout small" style={{ "--tone": "var(--bad)" } as CSSProperties}>{error}</div> : null}

@@ -1,5 +1,6 @@
 // The frame's link to Orca and to the plugin's worker. Orca defines a frozen `window.orca` before any plugin code runs.
 import { toJson } from "../shared/json";
+import { languageFromLocale, type PromptLanguage } from "../shared/modes";
 import type { Api } from "../worker/api";
 
 interface OrcaFrame {
@@ -41,4 +42,4 @@ export function onChanged(handler: (runs: string[]) => void): () => void {
   return () => subscription.dispose();
 }
 
-export const isZh = () => (window.orca?.locale ?? navigator.language).toLowerCase().startsWith("zh");
+export const uiLanguage = (): PromptLanguage => languageFromLocale(window.orca?.locale ?? navigator.language);

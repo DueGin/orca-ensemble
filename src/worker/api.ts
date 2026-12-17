@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { excerpt, taskOf, type Run } from "../shared/collab";
-import { effectiveMode, isPromptLanguage, isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type PromptLanguage, type TeamMode } from "../shared/modes";
+import { effectiveMode, inLanguage, isPromptLanguage, isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type PromptLanguage, type TeamMode } from "../shared/modes";
 import { promptsFor } from "../shared/prompts";
 import { plannerPrompt } from "../shared/planner";
 import { teamFileName, TEAMS_DIR, KNOWN_AGENTS } from "../shared/team";
@@ -254,14 +254,14 @@ export function createApi(deps: ApiDeps) {
   /** Tells the user when a launch had to give up its model (or its terminal) so the lead's model was not ignored silently. */
   async function noteLaunchAdjustment(agent: string, note: LaunchNote): Promise<void> {
     if (!note) return;
-    const zh = deps.locale().toLowerCase().startsWith("zh");
+    const lang = languageFromLocale(deps.locale());
     const text = note === "chat"
-      ? zh ? `${agent} 只有以聊天方式运行才接收模型，已按聊天启动。` : `${agent} takes a model only as a chat; it was started as one.`
+      ? inLanguage(lang, `${agent} takes a model only as a chat; it was started as one.`, `${agent} 只有以聊天方式运行才接收模型，已按聊天启动。`, `${agent} 只有以聊天方式執行才接收模型，已按聊天啟動。`)
       : note === "effort"
-      ? zh ? `${agent} 不接受所指定的推理强度，改用它自己的默认强度。` : `${agent} doesn't take that effort at launch; it runs its own default effort.`
+      ? inLanguage(lang, `${agent} doesn't take that effort at launch; it runs its own default effort.`, `${agent} 不接受所指定的推理强度，改用它自己的默认强度。`, `${agent} 不接受所指定的推理強度，改用它自己的預設強度。`)
       : agent === "opencode2"
-      ? zh ? `${agent} 启动时没能设置模型，它可能在用 OpenCode 内置的默认模型。` : `${agent}'s model could not be set at launch; it may run OpenCode's built-in default model.`
-      : zh ? `${agent} 不在启动时接收模型，改用它自己配置的模型。` : `${agent} doesn't take a model at launch; it runs its configured model.`;
+      ? inLanguage(lang, `${agent}'s model could not be set at launch; it may run OpenCode's built-in default model.`, `${agent} 启动时没能设置模型，它可能在用 OpenCode 内置的默认模型。`, `${agent} 啟動時沒能設定模型，它可能在用 OpenCode 內建的預設模型。`)
+      : inLanguage(lang, `${agent} doesn't take a model at launch; it runs its configured model.`, `${agent} 不在启动时接收模型，改用它自己配置的模型。`, `${agent} 不在啟動時接收模型，改用它自己設定的模型。`);
     await adapter.notify("Ensemble", text).catch(() => undefined);
   }
 
@@ -350,7 +350,7 @@ export function createApi(deps: ApiDeps) {
   async function setMode(input: { terminalId: string; mode: TeamMode }): Promise<{ ok: boolean; error?: string; notified?: boolean }> {
     const lead = store.lead(input.terminalId);
     if (!lead) return { ok: false, error: "That session is gone." };
-    if (lead.locked) return { ok: false, error: lead.language === "zh" ? `本会话已锁定为${lead.locked === "team" ? "团队" : "委派"}模式。` : `This session is locked to ${lead.locked} mode.` };
+    if (lead.locked) return { ok: false, error: inLanguage(lead.language, `This session is locked to ${lead.locked} mode.`, `本会话已锁定为${lead.locked === "team" ? "团队" : "委派"}模式。`, `本工作階段已鎖定為${lead.locked === "team" ? "團隊" : "委派"}模式。`) };
     const { team } = await teamOfLead(orca, lead);
     const next = input.mode === team.mode ? null : input.mode;
     await store.setSessionMode(input.terminalId, next);
@@ -362,9 +362,7 @@ export function createApi(deps: ApiDeps) {
     const lead = store.lead(input.terminalId);
     if (!lead?.brief) return { ok: false, notified: false };
     await store.setPendingBrief(input.terminalId, { ...lead.brief, confirmedBy: "panel" });
-    const text = lead.language === "zh"
-      ? `${PLUGIN_MESSAGE_PREFIX} 用户在「智能体团队」面板里确认了需求简报和任务计划。现在运行 agent-team kickoff，userConfirmation 填 "confirmed in panel"。`
-      : `${PLUGIN_MESSAGE_PREFIX} The user confirmed the brief and task plan in the Ensemble panel. Run agent-team kickoff now, with userConfirmation "confirmed in panel".`;
+    const text = inLanguage(lead.language, `${PLUGIN_MESSAGE_PREFIX} The user confirmed the brief and task plan in the Ensemble panel. Run agent-team kickoff now, with userConfirmation "confirmed in panel".`, `${PLUGIN_MESSAGE_PREFIX} 用户在「智能体团队」面板里确认了需求简报和任务计划。现在运行 agent-team kickoff，userConfirmation 填 "confirmed in panel"。`, `${PLUGIN_MESSAGE_PREFIX} 使用者在「代理團隊」面板裡確認了需求簡報和任務計畫。現在執行 agent-team kickoff，userConfirmation 填 "confirmed in panel"。`);
     const notified = await adapter.send(input.terminalId, text);
     return { ok: true, notified };
   }

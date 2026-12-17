@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { toJson } from "../shared/json";
-import { PLUGIN_MESSAGE_PREFIX, TEAM_BIN } from "../shared/modes";
+import { inLanguage, isChinese, isPromptLanguage, languageFromLocale, PLUGIN_MESSAGE_PREFIX, TEAM_BIN } from "../shared/modes";
 import { dataDir, otherVersions, socketPath, versionDataDir } from "../shared/paths";
 import type { ShimExec, ShimExecResult, ShimRequest } from "../shared/ipc";
 import type { Caller } from "./caller";
@@ -64,7 +64,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
 
   const settings = async (): Promise<AppState["settings"]> => {
     const read: Record<string, unknown> = (await orca.host.call<{ settings: Record<string, unknown> }>("settings.get", {}).catch(() => ({ settings: {} as Record<string, unknown> }))).settings;
-    const language = read.language === "zh" || read.language === "en" ? read.language : "auto";
+    const language = isPromptLanguage(read.language) ? read.language : "auto";
     return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
   };
 
@@ -101,11 +101,11 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     const working = active.reduce((sum, run) => sum + run.members.filter((member) => member.state === "working").length, 0);
     const attention = active.some((run) => run.members.some((member) => member.state === "attention"));
     const briefs = store.leads().filter((lead) => lead.brief && !lead.endedAt).length;
-    const zh = locale.toLowerCase().startsWith("zh");
+    const lang = languageFromLocale(locale);
     const text = active.length
-      ? zh ? `团队 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待确认` : ""}` : `Teams ${active.length} · ${working} working${briefs ? ` · ${briefs} to confirm` : ""}`
-      : briefs ? (zh ? `团队 · ${briefs} 待确认` : `Teams · ${briefs} to confirm`) : zh ? "团队" : "Teams";
-    await orca.host.call("statusBar.update", { id: "teams", text, icon: "bot", tone: attention ? "warning" : briefs ? "accent" : working ? "success" : "neutral", tooltip: zh ? "智能体团队：打开面板" : "Ensemble: open the panel", visible: true }).catch(() => undefined);
+      ? inLanguage(lang, `Teams ${active.length} · ${working} working${briefs ? ` · ${briefs} to confirm` : ""}`, `团队 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待确认` : ""}`, `團隊 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待確認` : ""}`)
+      : briefs ? (inLanguage(lang, `Teams · ${briefs} to confirm`, `团队 · ${briefs} 待确认`, `團隊 · ${briefs} 待確認`)) : inLanguage(lang, "Teams", "团队", "團隊");
+    await orca.host.call("statusBar.update", { id: "teams", text, icon: "bot", tone: attention ? "warning" : briefs ? "accent" : working ? "success" : "neutral", tooltip: inLanguage(lang, "Ensemble: open the panel", "智能体团队：打开面板", "代理團隊：開啟面板"), visible: true }).catch(() => undefined);
   }
   void updateStatusBar();
 
@@ -157,17 +157,17 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   // ----- Commands
   orca.commands.register("ensemble.openLatestReport", async () => {
     const run = store.allRuns().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-    if (!run) return locale.startsWith("zh") ? "还没有团队运行。" : "No team run yet.";
+    if (!run) return inLanguage(languageFromLocale(locale), "No team run yet.", "还没有团队运行。", "還沒有團隊執行。");
     const result = await api.openReport({ runId: run.id });
     return result.ok ? undefined : result.error;
   });
   orca.commands.register("ensemble.installCommand", async () => {
-    const zh = locale.startsWith("zh");
+    const lang = languageFromLocale(locale);
     let path: string;
     try {
       path = installClientCommand(homedir());
     } catch (error) {
-      return zh ? `安装失败：${String(error)}` : `Could not install the command: ${String(error)}`;
+      return inLanguage(lang, `Could not install the command: ${String(error)}`, `安装失败：${String(error)}`, `安裝失敗：${String(error)}`);
     }
     // The team shim is a second, best-effort file: its failure must not report the command itself as not installed.
     let team: string | null = null;
@@ -175,20 +175,18 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     if (process.platform !== "win32") {
       try {
         team = installAgentTeamCommand(homedir(), join(pluginRoot, "bin", TEAM_BIN));
-        if (!team) teamProblem = zh ? "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。" : "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).";
+        if (!team) teamProblem = inLanguage(lang, "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).", "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。", "沒有改動已有的 ~/.local/bin/agent-team（它不是本外掛的 shim）。");
       } catch (error) {
-        teamProblem = zh ? `agent-team 未安装：${String(error)}。` : `agent-team was not installed: ${String(error)}.`;
+        teamProblem = inLanguage(lang, `agent-team was not installed: ${String(error)}.`, `agent-team 未安装：${String(error)}。`, `agent-team 未安裝：${String(error)}。`);
       }
     }
-    const installed = zh
-      ? `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`
-      : `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`;
+    const installed = inLanguage(lang, `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`, `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`, `已安裝 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或終端可以執行 \`${CLIENT_BIN} help\` 來驅動團隊（需要 ~/.local/bin 在 PATH 上，否則用完整路徑）。`);
     if (!teamProblem) return installed;
-    return zh ? `${installed}${teamProblem}` : `${installed} ${teamProblem}`;
+    return isChinese(lang) ? `${installed}${teamProblem}` : `${installed} ${teamProblem}`;
   });
   orca.commands.register("ensemble.startHere", async () => {
     await orca.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => undefined);
-    return locale.startsWith("zh") ? "在右侧「智能体团队」面板里选择团队并开始。也可以在新 agent 的第一条消息开头写 @team。" : "Pick a team in the Ensemble panel on the right and start. You can also begin a new agent's first prompt with @team.";
+    return inLanguage(languageFromLocale(locale), "Pick a team in the Ensemble panel on the right and start. You can also begin a new agent's first prompt with @team.", "在右侧「智能体团队」面板里选择团队并开始。也可以在新 agent 的第一条消息开头写 @team。", "在右側「代理團隊」面板裡選擇團隊並開始。也可以在新 agent 的第一條訊息開頭寫 @team。");
   });
 
   // ----- The agents' `agent-team` command
