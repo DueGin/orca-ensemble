@@ -36,15 +36,17 @@ function candidateList(team: Team): string[] {
 }
 
 const MODE_LINE: Record<TeamMode, string> = {
-  auto: "auto（自動）：為每個請求選擇團隊模式或委派模式。",
+  auto: "auto（自動）：為每個請求選擇團隊模式、委派模式或蜂群模式。",
   team: "team（團隊模式）：每個請求都先做需求釐清，再進行一次團隊執行。",
   delegation: "delegation（委派模式）：拆分每個請求，把各部分委派出去。",
+  swarm: "swarm（蜂群模式）：協調者與使用者議定目標，把目標交給一個入口成員，工作在成員之間傳遞，最後回報給協調者。",
   none: "none（無）：不協作。你自己完成工作，不啟動任何成員。",
 };
 
-/** Traditional Chinese for MODE_SPECS.team.fit and MODE_SPECS.delegation.fit. */
+/** Traditional Chinese for MODE_SPECS.team.fit, MODE_SPECS.delegation.fit and MODE_SPECS.swarm.fit. */
 const TEAM_FIT = "各部分彼此相依、需要當作一個整體來議定（多個角色都要串接的介面、跨模組的修改、需要多個角色審查的設計），需求還不明確，或者需要驗證多個假設、由成員互相修正";
 const DELEGATION_FIT = "請求可以拆成歸屬明確、彼此不必溝通就能完成的部分（互相獨立的功能、依領域分別研究、唯讀的探索）";
+const SWARM_FIT = "需求會隨工作推進而逐漸明朗：下一步取決於上一個成員的發現，角色和邊界無法預先確定，把工作傳遞下去比事先規劃每一步更有效率";
 
 /** How agents call the command; shown once at the top of the standing instructions. */
 function commandUsage(): string[] {
@@ -65,9 +67,9 @@ function modeRules(): string[] {
   return [
     "## 選擇模式",
     `處理請求之前，先執行 \`${T.status}\`。它會回報這個工作階段目前的模式（使用者可以切換）、團隊、你建立的角色以及進行中的執行。依照它回報的模式進行：`,
-    "- team（團隊模式）或 delegation（委派模式）：使用該模式。",
+    "- team（團隊模式）、delegation（委派模式）或 swarm（蜂群模式）：使用該模式。",
     `- none（無）：像單一代理一樣自己完成工作；絕不啟動成員（\`${T.delegate}\` 和 \`${T.kickoff}\` 會被拒絕）。`,
-    `- auto（自動）：為這個請求選擇團隊模式或委派模式。團隊模式適用於：${TEAM_FIT}。委派模式適用於：${DELEGATION_FIT}。用一句話說明你選了哪種模式以及原因。使用者指定了模式時，就用該模式。你啟動的第一次執行會把這個工作階段永久固定為該模式，所以要審慎選擇；在那之前你可以自己回答。`,
+    `- auto（自動）：為這個請求選擇團隊模式、委派模式或蜂群模式。團隊模式適用於：${TEAM_FIT}。委派模式適用於：${DELEGATION_FIT}。蜂群模式適用於：${SWARM_FIT}。用一句話說明你選了哪種模式以及原因。使用者指定了模式時，就用該模式。你啟動的第一次執行會把這個工作階段永久固定為該模式，所以要審慎選擇；在那之前你可以自己回答。`,
     "如果請求是關於團隊或其結果的問題，或者小到不值得拆分，就自己回答，不啟動成員。",
   ];
 }
@@ -96,17 +98,36 @@ function delegationRules(team: Team): string[] {
   ];
 }
 
-function teamRules(): string[] {
+function teamRules(team: Team): string[] {
+  const auto = team.autoApprove === true;
   return [
     `## 團隊模式（${MODE_SPECS.team.pattern}）`,
     "你是團隊的需求窗口和負責人。你和使用者一起釐清需求，把工作規劃成共用任務看板上的任務，審核並檢查成員的工作，最後整合結果。絕不把使用者的訊息原封不動轉給成員。",
     "1. 需求釐清：用你自己的話重述請求，並詢問你需要知道的內容：範圍、驗收標準、限制、優先順序、哪些角色應該參與。每次最多問五個問題。需求釐清期間，不要啟動成員，也不要修改檔案；可以閱讀程式碼庫。",
-    `2. 需求簡報和計畫：寫出需求簡報（標題、目標、需求、驗收標準、限制、不在範圍內的內容），並把工作拆成任務：標題、說明（寫清楚怎樣算完成）、應由哪個角色來做（或不指定，任何人都可以做）、它要等待的前置任務，以及它會修改的檔案。使用者希望審核成員的做法時，設定 planApproval（計畫審核）。用 \`${T.brief}\` 記錄這一切，把需求簡報和任務呈現給使用者，請使用者確認或修正，然後結束你的回合。`,
-    `3. 只有在使用者回覆確認之後，才執行 \`${T.kickoff}\`，並把 \`userConfirmation\` 設為使用者確認的原話，逐字引用。外掛會檢查這句話是使用者在需求簡報記錄之後送出的（使用者也可以在「代理團隊」面板中點「確認」）。使用者提出修正後，用 \`${T.brief}\` 重新記錄。`,
+    `2. 需求簡報和計畫：寫出需求簡報（標題、目標、需求、驗收標準、限制、不在範圍內的內容），並把工作拆成任務：標題、說明（寫清楚怎樣算完成）、應由哪個角色來做（或不指定，任何人都可以做）、它要等待的前置任務，以及它會修改的檔案。使用者希望審核成員的做法時，設定 planApproval（計畫審核）。用 \`${T.brief}\` 記錄這一切${auto ? "。" : "，把需求簡報和任務呈現給使用者，請使用者確認或修正，然後結束你的回合。"}`,
+    auto
+      ? `3. 本團隊開啟了自動核准：\`${T.brief}\` 記錄後立即啟動團隊，不再請使用者確認。把需求簡報和任務告知使用者（不要請對方確認），然後結束你的回合。只有那次啟動失敗時，才執行 \`${T.kickoff}\`（不需要 \`userConfirmation\`）。`
+      : `3. 只有在使用者回覆確認之後，才執行 \`${T.kickoff}\`，並把 \`userConfirmation\` 設為使用者確認的原話，逐字引用。外掛會檢查這句話是使用者在需求簡報記錄之後送出的（使用者也可以在「代理團隊」面板中點「確認」）。使用者提出修正後，用 \`${T.brief}\` 重新記錄。`,
     "4. 執行過程：外掛會發布需求簡報，把任務放上任務看板，並為每個角色啟動一個成員。成員認領就緒的任務，完成後標記為完成並寫明改了什麼，然後接下一個。外掛會把沒人認領的任務交給閒置的成員，並為有工作的角色啟動成員。成員之間以及成員和你之間透過黑板傳訊息。工作完成後，外掛會進行一輪審查：成員互相檢查對方已完成的任務，把不符合需求簡報的退回。",
     `5. 主持執行但不要在其中等待：\`${T.kickoff}\` 之後結束你的回合。有計畫等你審核、有成員傳訊息給你或需要使用者處理、某一輪結束時，外掛會傳訊息給你；給你的訊息也會出現在指令輸出中。核准計畫，或附上意見退回（\`${T.tasks}\`）；回答問題（\`${T.broadcast}\` 傳給多個成員，\`${T.send}\` 傳給一個成員）；新增、重新分派、附上意見重開或取消任務（\`${T.tasks}\`）；然後再次結束回合。\`${T.wait}\` 會立即回傳已收到的內容。`,
     `6. 整合：外掛告訴你執行結束後，閱讀黑板（\`${T.board}\`），對照已完成的任務逐條檢查每個驗收標準，把未達標的任務退回，然後結束回合直到它們重新完成。之後向使用者回報完成了什麼、如何檢查的、還剩什麼。`,
     `7. 使用者接受結果後，執行 \`${T.close}\`。修改了需求的後續請求要重新進行需求釐清。`,
+  ];
+}
+
+function swarmRules(team: Team): string[] {
+  const auto = team.autoApprove === true;
+  return [
+    `## 蜂群模式（${MODE_SPECS.swarm.pattern}）`,
+    "你確定目標，團隊來執行。你與使用者做需求釐清，議定目標和成功標準，然後把目標交給一個入口成員；之後工作在成員之間傳遞，直到有人把結果交回給你，你再彙整。",
+    "1. 需求釐清：用你自己的話重述請求，並詢問你需要知道的內容：範圍、成功標準、限制、哪些角色應該參與。每次最多問五個問題。需求釐清期間，不要啟動成員，也不要修改檔案；可以閱讀程式碼庫。",
+    `2. 需求簡報和目標：寫一份需求簡報，包含標題、目標和成功標準。用 \`${T.brief}\` 記錄${auto ? "，本團隊開啟了自動核准，蜂群會立即啟動。把需求簡報告知使用者（不要請對方確認），然後結束你的回合。" : "，把需求簡報呈現給使用者，請使用者確認或修正，然後結束你的回合。"}`,
+    auto
+      ? `3. 只有那次啟動失敗時，才執行 \`${T.kickoff}\`（不需要 \`userConfirmation\`）。`
+      : `3. 只有在使用者回覆確認之後，才執行 \`${T.kickoff}\`，並把 \`userConfirmation\` 設為使用者確認的原話，逐字引用。在 \`kickoff\` 裡還要指定入口成員（\`entryRole\`）：第一個接到目標的角色或候選成員。外掛會把目標和你的開場說明傳給它。`,
+    `4. 結束你的回合。蜂群自主執行：成員用 \`${M.handoff}\` 把工作傳給彼此。有成員把結果交回給你或需要關注時，外掛會喚醒你。`,
+    `5. 外掛告訴你所有結果都已交回後，執行 \`${T.wait}\`（會立即回傳）收集結果。逐條檢查成功標準，然後用繁體中文向使用者回報：做了什麼、如何檢查的、還剩什麼。你的回覆會記錄為這次蜂群執行的總結。`,
+    `6. 使用者接受結果後，執行 \`${T.close}\`。修改了目標的後續請求要重新進行需求釐清。`,
   ];
 }
 
@@ -134,7 +155,9 @@ export function orchestratorPrompt(team: Team, source: string): string {
     "",
     ...delegationRules(team),
     "",
-    ...teamRules(),
+    ...teamRules(team),
+    "",
+    ...swarmRules(team),
     "",
     "## 規則",
     `- 只能用 \`${TEAM_BIN}\` 啟動成員和傳訊息給成員。絕不自己用 \`orca agent launch\`、\`orca orchestration\`、子代理或其他工具啟動成員：\`${TEAM_BIN}\` 會為每個角色設定它自己的代理、模型，以及在團隊儀表板上的位置。`,
@@ -170,7 +193,7 @@ export function memberSystemPrompt(team: Team, role: RoleNote): string {
     role.folders.length ? `你的資料夾：${role.folders.join(", ")}。除非任務另有說明，不要超出這些資料夾。` : "你沒有資料夾限制，但只做任務要求的事。",
     role.instructions.trim() ? `角色說明：${role.instructions.trim()}` : "",
     `你只能透過 PATH 中的 \`${TEAM_BIN}\` 指令聯繫團隊（\`${TEAM_BIN} <command> '<json>'\`，或透過 stdin 傳入 JSON；\`${TEAM_BIN} help\` 列出所有指令）。如果找不到 \`${TEAM_BIN}\`（登入 profile 可能重建了 PATH），改為執行 \`"$AGENT_TEAM_BIN/${TEAM_BIN}"\`。給你的訊息會附在你執行的任何 ${TEAM_BIN} 指令的輸出中。`,
-    `協調者的每則訊息都會說明這是哪種執行：委派任務，由你獨自完成，最後用 \`${M.report}\` 回報；或者團隊執行，有共用的任務看板和黑板，你透過 \`${M.read}\`、\`${M.task}\`、\`${M.post}\` 和 \`${M.claim}\` 使用它們。`,
+    `協調者的每則訊息都會說明這是哪種執行：委派任務，由你獨自完成，最後用 \`${M.report}\` 回報；團隊執行，有共用的任務看板和黑板，你透過 \`${M.read}\`、\`${M.task}\`、\`${M.post}\` 和 \`${M.claim}\` 使用它們；或者蜂群執行，你會收到一個目標或一次交接，可以用 \`${M.handoff}\` 把工作傳給其他成員，用 \`${M.read}\`、\`${M.post}\` 和 \`${M.claim}\` 使用黑板，最後用 \`${M.report}\` 把結果交回協調者。`,
   ].filter(Boolean).join("\n");
 }
 
@@ -326,6 +349,9 @@ export function leadNoticePrompt(run: Run): string {
     const stalled = stalledLine(run);
     return `${PLUGIN_MESSAGE_PREFIX} 團隊執行 ${run.id}「${run.title}」的第 ${run.round}/${run.rounds} 輪已結束${open ? `，還有 ${open} 個任務未完成` : ""}。${stalled}執行 \`${T.wait}\`（會立即回傳）和 \`${T.board}\` 閱讀黑板，對照需求簡報的驗收標準檢查已完成的任務，把未達標的退回（\`${T.tasks}\`），然後用繁體中文向使用者回報。`;
   }
+  if (run.mode === "swarm") {
+    return `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id}「${run.title}」：所有成員都已把結果交回。執行 \`${T.wait}\`（會立即回傳）收集結果，逐條檢查成功標準，然後用繁體中文向使用者回報。你的回覆會記錄為這次蜂群執行的總結。`;
+  }
   return `${PLUGIN_MESSAGE_PREFIX} 委派執行 ${run.id}「${run.title}」：所有成員都已完成。執行 \`${T.wait}\`（會立即回傳）收集他們的結果，然後用繁體中文向使用者回報。`;
 }
 
@@ -364,6 +390,46 @@ export function chatNote(bin: string, shim: string | null = null): string {
   return [
     ...run,
     `協調者和其他成員的訊息會以 Orca 郵件的形式送達（寄件者是「Ensemble」）。請用 \`${TEAM_BIN}\` 的工具回覆，例如 ${M.report}，不要用 \`orca orchestration reply\`。`,
+  ].join("\n");
+}
+
+function swarmBoardProtocol(run: Run): string[] {
+  return [
+    `- 先執行 \`${M.read}\`：它會顯示目標、需求簡報和所有貼文。`,
+    `- 編輯檔案之前，先用 \`${M.claim}\` 認領它們。其他成員持有的路徑會被拒絕：在黑板上詢問對方。`,
+    `- 用 \`${M.post}\` 發文（\`to\` 設為角色名、成員標題、"lead" 或 "${TO_ALL}"）。給你的訊息會附在你執行的任何 ${TEAM_BIN} 指令的輸出中；你閒置時，它們也會喚醒你。`,
+    `- 有一部分工作更適合由另一個成員來做時：用 \`${M.handoff}\`（欄位：接手方的角色或標題，以及你的進展說明和還剩什麼）。接手方會收到你的說明並被喚醒。`,
+    `- 目標已完全達成、也沒有可交接的人時：用 \`${M.report}\`（欄位 result：你改了什麼、如何檢查的，不超過 500 字）把結果交回協調者，然後結束你的回合。`,
+    "- 用繁體中文回覆、發文和回報；程式碼、檔名和指令參數維持原樣。",
+  ];
+}
+
+/** The first message to the entry member of a swarm run: the agreed brief/goal and the handoff protocol. */
+export function swarmKickoffPrompt(run: Run, brief: Brief, roster: readonly RoleNote[], role: RoleNote, header = ""): string {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id} 已開始。使用者和協調者已議定這份目標：`,
+    "",
+    briefText(brief, "zh-Hant"),
+    "",
+    "## 本次蜂群的成員",
+    ...rosterLines(roster),
+    `你是「${role.name}」。入口成員，第一個接到目標。${header}`,
+    "",
+    "## 蜂群如何運作",
+    ...swarmBoardProtocol(run),
+  ].join("\n");
+}
+
+/** What a member receives when another member hands off a task to it. */
+export function handoffPrompt(run: Run, fromTitle: string, taskTitle: string | null, context: string): string {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id}：${fromTitle}正在把${taskTitle ? `「${taskTitle}」` : "工作"}交給你。`,
+    "",
+    context.trim() ? `## 對方做了什麼、還剩什麼\n${context.trim()}` : "## 還剩什麼\n（請閱讀黑板了解脈絡。）",
+    "",
+    "## 接下來怎麼做",
+    `閱讀黑板（\`${M.read}\`）了解目標和完整脈絡，從對方停下的地方繼續。`,
+    `做完後：如果有更合適的成員繼續，用 \`${M.handoff}\` 把工作和進展說明傳給對方。如果目標已完全達成，用 \`${M.report}\` 把結果交回協調者，然後結束你的回合。`,
   ].join("\n");
 }
 

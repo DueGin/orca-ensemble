@@ -100,7 +100,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     const active = store.activeRuns();
     const working = active.reduce((sum, run) => sum + run.members.filter((member) => member.state === "working").length, 0);
     const attention = active.some((run) => run.members.some((member) => member.state === "attention"));
-    const briefs = store.leads().filter((lead) => lead.brief && !lead.endedAt).length;
+    const briefs = store.leads().filter((lead) => lead.brief && !lead.brief.confirmedBy && !lead.endedAt).length;
     const lang = languageFromLocale(locale);
     const text = active.length
       ? inLanguage(lang, `Teams ${active.length} · ${working} working${briefs ? ` · ${briefs} to confirm` : ""}`, `团队 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待确认` : ""}`, `團隊 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待確認` : ""}`)

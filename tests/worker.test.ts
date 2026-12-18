@@ -10,7 +10,7 @@ import { LAUNCH_MARKER, onAgentLaunch, onAgentPrompt, OPENCODE_HOOK_BUDGET_MS, p
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
-import { addTasks, claimTask, createRun, finishMember, updateMember, upsertMember, type Run } from "../src/shared/collab";
+import { addTasks, claimTask, createRun, finishMember, openHandoffs, updateMember, upsertMember, type Run } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
 
 const worker: OrcaWorker = {
@@ -473,6 +473,187 @@ describe("team mode through agent-team", () => {
     expect(store.leadRun("lead1", true)!.members.map((member) => member.role)).toEqual(["writer"]);
   });
 });
+
+describe("a team that auto-approves briefs", () => {
+  it("starts the team when the brief is recorded, without the user's confirmation", async () => {
+    await store.setLead({ ...lead("team"), team: { ...team("team"), autoApprove: true } });
+    const recorded = await shim("lead1", "brief", {
+      brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] },
+      tasks: [{ title: "Write the list", role: "writer" }, { title: "Write the checks", role: "checker", after: [1] }],
+    });
+    expect(recorded.isError).toBe(false);
+    expect(recorded.text).toContain("auto-approved");
+    expect(recorded.text).toContain("# Todo");
+    expect(recorded.text).toMatch(/Team run \S+ "Todo" started/);
+    expect(store.pendingBrief("lead1")).toBeNull();
+    const run = store.leadRun("lead1", true)!;
+    expect(run.brief).toMatchObject({ title: "Todo", userConfirmation: "", autoApproved: true });
+    expect(run.tasks.map((task) => [task.id, task.role])).toEqual([["T1", "writer"], ["T2", "checker"]]);
+    expect(run.members.map((member) => member.role).sort()).toEqual(["checker", "writer"]);
+    expect(run.events.some((event) => event.component === "brief" && event.action === "confirm" && event.from === "plugin")).toBe(true);
+  });
+
+  it("keeps the brief, approved, when the team can't start yet, so kickoff starts it without a confirmation", async () => {
+    await store.setLead({ ...lead("team"), team: { ...team("team"), autoApprove: true } });
+    const first = await shim("lead1", "brief", { brief: { title: "One", goal: "g", requirements: ["r"], acceptance: ["a"] }, tasks: [{ title: "t", role: "writer" }] });
+    expect(first.isError).toBe(false);
+    // The first run still works, so a second brief can't start another one.
+    const second = await shim("lead1", "brief", { brief: { title: "Two", goal: "g", requirements: ["r"], acceptance: ["a"] }, tasks: [{ title: "t", role: "checker" }] });
+    expect(second.isError).toBe(true);
+    expect(second.text).toContain("could not start yet");
+    expect(store.pendingBrief("lead1")).toMatchObject({ confirmedBy: "auto" });
+    for (const member of store.leadRun("lead1", true)!.members) {
+      await shim(member.agentId, "task", { action: "claim" });
+      await shim(member.agentId, "task", { action: "done", id: "T1", result: "done" });
+    }
+    await store.mutate(store.leadRun("lead1", true)!.id, (current) => ({ ...current, members: current.members.map((member) => ({ ...member, state: "done" as const })) }));
+    const started = await shim("lead1", "kickoff");
+    expect(started.isError, started.text).toBe(false);
+    expect(store.leadRun("lead1", true)!.title).toBe("Two");
+  });
+
+  it("is off by default: kickoff still needs the user's words", async () => {
+    await store.setLead(lead("team"));
+    await shim("lead1", "brief", { brief: { title: "Todo", goal: "g", requirements: ["r"], acceptance: ["a"] }, tasks: [{ title: "t", role: "writer" }] });
+    expect(store.leadRun("lead1", true)).toBeFalsy();
+    const refused = await shim("lead1", "kickoff");
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("userConfirmation must quote");
+  });
+});
+
+describe("swarm mode through agent-team", () => {
+  it("records the brief, starts the entry member with the goal, hands off between members, and collects the results", async () => {
+    await store.setLead(lead("swarm"));
+    const status = await shim("lead1", "status");
+    expect(status.isError).toBe(false);
+    expect(status.text).toContain("Swarm mode");
+
+    const recorded = await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt exists"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    expect(recorded.isError).toBe(false);
+    // Kickoff without the user's confirmation: refused.
+    expect((await shim("lead1", "kickoff", { userConfirmation: "go ahead", entryRole: "writer" })).isError).toBe(true);
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const started = await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer", entryContext: "Focus on notes/a.txt" });
+    expect(started.isError).toBe(false);
+    expect(started.text).toContain("Swarm run");
+    const run = store.leadRun("lead1", true)!;
+    expect(run.mode).toBe("swarm");
+    expect(run.rounds).toBe(1);
+    expect(run.planApproval).toBe(false);
+    expect(run.members.map((member) => [member.role, member.state])).toEqual([["writer", "working"]]);
+    expect(run.handoffs).toHaveLength(1);
+    expect(run.handoffs[0]).toMatchObject({ kind: "goal", from: "lead1", to: run.members[0]!.agentId });
+    expect(run.posts[0]).toMatchObject({ author: "lead", kind: "brief" });
+
+    // The entry member's launch prompt carries the swarm protocol and the goal.
+    const entry = run.members[0]!;
+    const launch = fake.launched.find((item) => item.terminalId === entry.agentId)!;
+    expect(launch.prompt).toContain("Write the docs");
+    expect(launch.prompt).toContain("agent-team handoff");
+
+    // The entry member hands the work to the checker role: a new member is started with the note.
+    const passed = await shim(entry.agentId, "handoff", { to: "checker", context: "notes/a.txt is written; please check it." });
+    expect(passed.isError).toBe(false);
+    expect(fake.launched).toHaveLength(2);
+    const checkerLaunch = fake.launched[1]!;
+    expect(checkerLaunch.prompt).toContain("notes/a.txt is written; please check it.");
+    const checker = store.leadRun("lead1", true)!.members.find((member) => member.role === "checker")!;
+    const afterPass = store.get(run.id)!;
+    expect(afterPass.handoffs.map((handoff) => [handoff.kind, handoff.from, handoff.to])).toEqual([
+      ["goal", "lead1", entry.agentId],
+      ["pass", entry.agentId, checker.agentId],
+    ]);
+    // Both handoffs are delivered as they reach their members.
+    expect(afterPass.members.every((member) => member.handoffOwed === 0)).toBe(true);
+
+    // Each member returns its result to the lead.
+    // Before members finish, tell FakeOrca that lead1 is idle so the plugin can notify it without retrying.
+    fake.agents.set("lead1", { terminalId: "lead1", title: null, agent: "claude", state: "done", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    expect((await shim(checker.agentId, "report", { result: "Checked: all green." })).isError).toBe(false);
+    expect((await shim(entry.agentId, "report", { result: "Wrote notes/a.txt" })).isError).toBe(false);
+    const returned = store.get(run.id)!;
+    expect(returned.handoffs.filter((handoff) => handoff.kind === "return")).toHaveLength(2);
+    expect(returned.members.map((member) => [member.role, member.state])).toEqual([["writer", "done"], ["checker", "done"]]);
+    expect(runFinishedState(returned)).toBe(true);
+
+    // The lead collects with wait, and closes the run.
+    // (The summary handoff is recorded when the lead's turn ends; summarizeSwarm itself is covered in swarm-state.test.ts.)
+    const waited = await shim("lead1", "wait", { timeoutSeconds: 5 });
+    expect(waited.text).toContain("Every member has reported back");
+    expect(waited.text).toContain("Checked: all green.");
+    expect(waited.text).toContain("Wrote notes/a.txt");
+    const closed = await shim("lead1", "close", {});
+    expect(closed.isError).toBe(false);
+    expect(store.get(run.id)!.status).toBe("closed");
+    const flow = store.get(run.id)!.events.map((event) => `${event.component}:${event.action}`);
+    expect(flow).toEqual(expect.arrayContaining(["handoffs:assign", "handoffs:handoff", "handoffs:report"]));
+  });
+
+  it("auto-approves briefs and starts the swarm at once when the team says so", async () => {
+    await store.setLead({ ...lead("swarm"), team: { ...team("swarm"), autoApprove: true } });
+    const recorded = await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    expect(recorded.isError).toBe(false);
+    expect(recorded.text).toContain("auto-approved");
+    expect(recorded.text).toMatch(/Swarm run \S+ "Docs" started/);
+    const run = store.leadRun("lead1", true)!;
+    expect(run.mode).toBe("swarm");
+    expect(run.handoffs[0]).toMatchObject({ kind: "goal" });
+    expect(store.pendingBrief("lead1")).toBeNull();
+  });
+
+  it("refuses swarm tools in a session set to none, and locks an auto session to swarm on its first run", async () => {
+    await store.setLead(lead("none"));
+    await shim("lead1", "brief", { brief: { title: "Docs", goal: "g", requirements: ["r"], acceptance: ["a"] }, tasks: [{ title: "t", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const refused = await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    expect(refused.isError).toBe(true);
+    expect(store.leadRun("lead1", true)).toBeFalsy();
+
+    await store.setLead(lead("auto"));
+    await shim("lead1", "brief", { brief: { title: "Docs", goal: "g", requirements: ["r"], acceptance: ["a"] }, tasks: [{ title: "t", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const started = await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    expect(started.isError).toBe(false);
+    const locked = store.lead("lead1")!;
+    expect(locked.locked).toBe("swarm");
+    expect(locked.team.mode).toBe("auto");
+  });
+
+  it("refuses handoff outside a swarm run", async () => {
+    await store.setLead(lead("delegation"));
+    await shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write notes/a.txt" }], title: "Docs" });
+    const writer = fake.launched[0]!.terminalId;
+    const refused = await shim(writer, "handoff", { to: "checker", context: "over to you" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("swarm");
+  });
+
+  it("answers in Chinese for a Chinese swarm", async () => {
+    await store.setLead(lead("swarm", "zh"));
+    await shim("lead1", "brief", {
+      brief: { title: "文档", goal: "写文档", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "写笔记", role: "writer" }],
+    });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const started = await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    expect(started.isError).toBe(false);
+    expect(started.text).toMatch(/蜂群运行 \S+「文档」已启动/);
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    const launch = fake.launched.find((item) => item.terminalId === entry.agentId)!;
+    expect(launch.prompt).toContain("agent-team handoff");
+  });
+});
+
+function runFinishedState(run: Run): boolean {
+  return !openHandoffs(run).length && run.members.every((m) => m.state === "done" || m.state === "failed");
+}
 
 describe("Orca status", () => {
   it("doesn't end a member's turn on the idle status it reports while starting", async () => {

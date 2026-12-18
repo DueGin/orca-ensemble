@@ -18,7 +18,7 @@ function toJson(value) {
 }
 
 // src/shared/modes.ts
-var COLLAB_MODES = ["team", "delegation"];
+var COLLAB_MODES = ["team", "delegation", "swarm"];
 var TEAM_MODES = ["auto", ...COLLAB_MODES, "none"];
 var MODE_SPECS = {
   team: {
@@ -36,6 +36,14 @@ var MODE_SPECS = {
     visibility: "isolated",
     fit: "the request splits into parts with clear owners that can be done without talking to each other (independent features, research per area, read-only exploration)",
     unfit: "parts that must agree on shared details while they are built, or many parts writing the same files"
+  },
+  swarm: {
+    id: "swarm",
+    pattern: "MA-01",
+    intake: true,
+    visibility: "shared",
+    fit: "the request unfolds as it is worked on — the next step depends on what the previous agent found, roles and boundaries aren't predictable up front, and passing the work along is cheaper than planning every part in advance",
+    unfit: "work that splits cleanly into independent parts with known owners (use delegation instead)"
   }
 };
 function effectiveMode(teamMode, override, locked) {
@@ -66,6 +74,7 @@ var MEMBER_TOOLS = {
   post: `${TEAM_BIN} post`,
   claim: `${TEAM_BIN} claim`,
   task: `${TEAM_BIN} task`,
+  handoff: `${TEAM_BIN} handoff`,
   report: `${TEAM_BIN} report`
 };
 var PLUGIN_MESSAGE_PREFIX = "[ensemble]";
@@ -305,6 +314,7 @@ __export(prompt_exports, {
   broadcastPrompt: () => broadcastPrompt,
   chatNote: () => chatNote,
   delegationTaskPrompt: () => delegationTaskPrompt,
+  handoffPrompt: () => handoffPrompt,
   leadAttentionPrompt: () => leadAttentionPrompt,
   leadNoticePrompt: () => leadNoticePrompt,
   leadStartPrompt: () => leadStartPrompt,
@@ -317,6 +327,7 @@ __export(prompt_exports, {
   planWaitingPrompt: () => planWaitingPrompt,
   roleHeader: () => roleHeader,
   stalledLine: () => stalledLine,
+  swarmKickoffPrompt: () => swarmKickoffPrompt,
   taskReminderPrompt: () => taskReminderPrompt,
   teamChangedMessage: () => teamChangedMessage,
   teamKickoffPrompt: () => teamKickoffPrompt,
@@ -379,7 +390,8 @@ function createRun(input) {
     notifiedRound: 0,
     events: [],
     eventSeq: 0,
-    batches: []
+    batches: [],
+    handoffs: []
   };
 }
 function normalizeRun(run) {
@@ -391,9 +403,10 @@ function normalizeRun(run) {
     leadMailNotified: run.leadMailNotified ?? run.leadInboxSeq ?? 0,
     events: Array.isArray(run.events) ? run.events : [],
     batches: Array.isArray(run.batches) ? run.batches : [],
+    handoffs: Array.isArray(run.handoffs) ? run.handoffs : [],
     eventSeq: run.eventSeq ?? (Array.isArray(run.events) ? run.events.at(-1)?.seq ?? 0 : 0),
     tasks: (Array.isArray(run.tasks) ? run.tasks : []).map((task) => ({ ...task, plan: task.plan ? { ...task.plan, delivered: task.plan.delivered ?? true } : null, feedback: task.feedback ?? "", returnedBy: task.returnedBy ?? null })),
-    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "", reminders: member.reminders ?? 0, roundOwed: member.roundOwed ?? 0 }))
+    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "", reminders: member.reminders ?? 0, roundOwed: member.roundOwed ?? 0, handoffOwed: member.handoffOwed ?? 0 }))
   };
 }
 function memberOf(run, agentId) {
@@ -403,7 +416,7 @@ function updateMember(run, agentId, patch, now2) {
   return { ...run, updatedAt: now2, members: run.members.map((member) => member.agentId === agentId ? { ...member, ...patch } : member) };
 }
 function upsertMember(run, member, now2) {
-  const fresh = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now2, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0 };
+  const fresh = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now2, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0, handoffOwed: 0 };
   const exists = memberOf(run, member.agentId) !== void 0;
   return { ...run, updatedAt: now2, members: exists ? run.members.map((entry) => entry.agentId === member.agentId ? fresh : entry) : [...run.members, fresh] };
 }
@@ -451,10 +464,19 @@ function roundComplete(run) {
   return run.members.length > 0 && !run.members.some(busy);
 }
 function runFinished(run) {
-  return roundComplete(run) && (run.mode === "delegation" || run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length && !owingMembers(run).length);
+  if (!roundComplete(run)) return false;
+  if (run.mode === "delegation") return true;
+  if (run.mode === "swarm") return !openTasks(run).length && !openHandoffs(run).length;
+  return run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length && !owingMembers(run).length;
 }
 function workingMembers(run) {
   return run.members.filter(busy);
+}
+function openHandoffs(run) {
+  if (run.mode !== "swarm") return [];
+  const done = run.handoffs.some((h) => h.kind === "return" || h.kind === "summary");
+  if (done) return [];
+  return run.handoffs.filter((h) => h.kind === "goal" || h.kind === "pass");
 }
 function openTasks(run) {
   return run.tasks.filter((task) => task.state === "todo" || task.state === "doing");
@@ -464,11 +486,11 @@ function heldTasks(run, agentId) {
   return run.tasks.filter((task) => task.owner === agentId && task.state === "doing" && !waitsForVerdict(task));
 }
 function owingMembers(run) {
-  if (run.mode !== "team" || run.status !== "active") return [];
+  if (run.mode !== "team" && run.mode !== "swarm" || run.status !== "active") return [];
   return run.members.filter((member) => member.state === "done" && !member.retired && (member.roundOwed === run.round || heldTasks(run, member.agentId).length > 0 && member.reminders < MAX_REMINDERS)).map((member) => member.agentId);
 }
 function stalledTasks(run) {
-  if (run.mode !== "team") return [];
+  if (run.mode !== "team" && run.mode !== "swarm") return [];
   return run.tasks.filter((task) => task.state === "doing" && !waitsForVerdict(task) && memberOf(run, task.owner ?? "")?.state === "done");
 }
 function untoldForLead(run) {
@@ -494,6 +516,12 @@ function nextStep(run) {
     if (remind.length) return { kind: "remind", agentIds: remind };
     if (tell) return tell;
     if (plans.length || verdicts.length) return { kind: "none" };
+  }
+  if (run.mode === "swarm") {
+    const pending = undeliveredHandoffs(run);
+    if (pending.length) return { kind: "deliver-handoff", handoffSeqs: pending.map((h) => h.seq) };
+    const remind = owingMembers(run);
+    if (remind.length) return { kind: "remind", agentIds: remind };
   }
   if (tell) return tell;
   if (!roundComplete(run)) return { kind: "none" };
@@ -545,6 +573,36 @@ function summarizeBatch(run, text2, now2) {
   if (!batch) return run;
   return { ...run, updatedAt: now2, batches: run.batches.map((entry) => entry === batch ? { ...entry, summary: excerpt(text2, 8e3), summaryAt: now2 } : entry) };
 }
+function addHandoff(run, handoff2, now2) {
+  const seq = (run.handoffs.at(-1)?.seq ?? 0) + 1;
+  const fresh = { ...handoff2, seq };
+  let next = { ...run, updatedAt: now2, handoffs: [...run.handoffs, fresh] };
+  if (handoff2.kind === "goal" || handoff2.kind === "pass") {
+    next = { ...next, members: next.members.map((member) => member.agentId === handoff2.to ? { ...member, handoffOwed: seq } : member) };
+  }
+  return { run: next, handoff: fresh };
+}
+function undeliveredHandoffs(run) {
+  const owed = new Set(run.members.filter((member) => member.handoffOwed > 0).map((member) => member.handoffOwed));
+  const known = new Set(run.members.map((member) => member.agentId));
+  return run.handoffs.filter((handoff2) => (handoff2.kind === "goal" || handoff2.kind === "pass") && (owed.has(handoff2.seq) || !known.has(handoff2.to)));
+}
+function resolveHandoff(run, seq, agentId, now2) {
+  const pointed = { ...run, updatedAt: now2, handoffs: run.handoffs.map((handoff2) => handoff2.seq === seq ? { ...handoff2, to: agentId } : handoff2) };
+  return markHandoffDelivered(pointed, seq, now2);
+}
+function markHandoffDelivered(run, seq, now2) {
+  return { ...run, updatedAt: now2, members: run.members.map((member) => member.handoffOwed === seq ? { ...member, handoffOwed: 0 } : member) };
+}
+function returnToLead(run, agentId, text2, now2) {
+  return addHandoff(run, { at: now2, from: agentId, to: run.leadAgentId, taskId: null, kind: "return", context: excerpt(text2, 4e3) }, now2).run;
+}
+function summarizeSwarm(run, text2, now2) {
+  if (run.mode !== "swarm" || run.handoffs.some((handoff2) => handoff2.kind === "summary")) return run;
+  const returned = run.handoffs.filter((handoff2) => handoff2.kind === "return");
+  if (!returned.length) return run;
+  return addHandoff(run, { at: now2, from: run.leadAgentId, to: run.leadAgentId, taskId: null, kind: "summary", context: excerpt(text2, 8e3) }, now2).run;
+}
 function markCollected(run, now2, readSeq) {
   return { ...run, updatedAt: now2, leadReadSeq: Math.max(run.leadReadSeq, readSeq ?? run.posts.at(-1)?.seq ?? 0), members: run.members.map((member) => busy(member) ? member : { ...member, collected: true }) };
 }
@@ -553,7 +611,7 @@ function finishMember(run, agentId, outcome, lastMessage2, now2) {
   if (!member) return run;
   const lang = run.language;
   const result = excerpt(lastMessage2, 4e3) || null;
-  if (run.mode === "team" && outcome === "completed" && !member.retired && (member.roundOwed === run.round || heldTasks(run, agentId).length > 0)) {
+  if ((run.mode === "team" || run.mode === "swarm") && outcome === "completed" && !member.retired && (member.roundOwed === run.round || heldTasks(run, agentId).length > 0)) {
     return updateMember(run, agentId, { state: "done", result, collected: false }, now2);
   }
   let next = updateMember(run, agentId, { state: outcome === "failed" ? "failed" : "done", result, collected: false, roundOwed: 0 }, now2);
@@ -857,7 +915,7 @@ var WORDS = {
     claims: "Claims",
     noMembers: "no members yet",
     board: (count, unread) => `Board: ${count} posts, ${unread} unread.`,
-    mode: { team: "team", delegation: "delegation" },
+    mode: { team: "team", delegation: "delegation", swarm: "swarm" },
     colon: ": ",
     comma: ", ",
     paren: (text2) => ` (${text2})`,
@@ -894,7 +952,7 @@ var WORDS = {
     claims: "已认领",
     noMembers: "还没有成员",
     board: (count, unread) => `黑板：${count} 条帖子，${unread} 条未读。`,
-    mode: { team: "团队", delegation: "委派" },
+    mode: { team: "团队", delegation: "委派", swarm: "蜂群" },
     colon: "：",
     comma: "，",
     paren: (text2) => `（${text2}）`,
@@ -1025,10 +1083,10 @@ function runSummary(run, readOne) {
   const lang = run.language ?? "en";
   const w = WORDS[lang];
   const state = run.status === "closed" ? w.runState.closed : runFinished(run) ? w.runState.finished : w.runState.progress;
-  const head = `${w.run(run.id, w.mode[run.mode], MODE_SPECS[run.mode].pattern, run.title)} · ${state} · ${run.mode === "team" ? w.roundOf(run.round, run.rounds) : w.batch(run.round)}`;
+  const head = `${w.run(run.id, w.mode[run.mode], MODE_SPECS[run.mode].pattern, run.title)} · ${state} · ${run.mode === "team" ? w.roundOf(run.round, run.rounds) : run.mode === "swarm" ? `${run.handoffs.length} handoffs` : w.batch(run.round)}`;
   const members2 = run.members.map((member) => `- ${memberName(member, isChinese(lang))}: ${w.memberState[member.state]}${member.task ? ` · ${w.task}: ${excerpt(member.task, 120)}` : ""}`);
   const claims = run.claims.length ? [`${w.claims}:`, ...run.claims.map((claim2) => `- ${claim2.role}: ${claim2.path || "."}`)] : [];
-  return [head, ...members2.length ? members2 : [`- ${w.noMembers}`], ...claims, run.tasks.length ? taskBoardText(run, lang, readOne) : "", run.mode === "team" ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");
+  return [head, ...members2.length ? members2 : [`- ${w.noMembers}`], ...claims, run.tasks.length ? taskBoardText(run, lang, readOne) : "", run.mode === "team" || run.mode === "swarm" ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");
 }
 var squash = (text2) => text2.toLowerCase().replace(/\s+/g, " ").replace(/^["'“”「」『』]+|["'“”「」『』]+$/g, "").trim();
 function confirmsBrief(conversation, after, quote) {
@@ -7378,6 +7436,11 @@ var TeamSchema = object({
   goal: string2().default(""),
   /** How the lead runs a request: a fixed collaboration mode, "auto" to pick one per request, or "none". */
   mode: _enum(TEAM_MODES).default("auto"),
+  /**
+   * Team mode without the user's confirmation: once the lead records the brief and task plan, the team starts right
+   * away. Off (or left out): the user confirms them first.
+   */
+  autoApprove: boolean2().optional(),
   lead: RuntimeSchema,
   /** Fixed roles. May be empty when the team has candidate members. */
   roles: array(RoleSchema).default([]),
@@ -7467,9 +7530,10 @@ function candidateList(team) {
   ]);
 }
 var MODE_LINE = {
-  auto: "auto: pick team or delegation mode for each request.",
+  auto: "auto: pick team, delegation or swarm mode for each request.",
   team: "team: every request goes through intake and a team run.",
   delegation: "delegation: split each request and delegate the parts.",
+  swarm: "swarm: lead agrees a goal with the user, then one member receives it and the work passes between members until they report back.",
   none: "none: no collaboration. Do the work yourself and start no members."
 };
 function commandUsage() {
@@ -7489,9 +7553,9 @@ function modeRules() {
   return [
     "## Choosing the mode",
     `Before you act on a request, run \`${T.status}\`. It reports the session's current mode (the user can switch it), the team, the roles you formed and any run in progress. Follow the mode it reports:`,
-    "- team or delegation: use that mode.",
+    `- team, delegation or swarm: use that mode.`,
     `- none: do the work yourself, like a single agent; never start members (\`${T.delegate}\` and \`${T.kickoff}\` are refused).`,
-    `- auto: pick team or delegation for the request. Team mode fits when ${MODE_SPECS.team.fit}. Delegation mode fits when ${MODE_SPECS.delegation.fit}. Say in one line which mode you picked and why. When the user names a mode, use it. The first run you start fixes the session to that mode for good, so choose deliberately; until then you may answer yourself.`,
+    `- auto: pick team, delegation or swarm for the request. Team mode fits when ${MODE_SPECS.team.fit}. Delegation mode fits when ${MODE_SPECS.delegation.fit}. Swarm mode fits when ${MODE_SPECS.swarm.fit}. Say in one line which mode you picked and why. When the user names a mode, use it. The first run you start fixes the session to that mode for good, so choose deliberately; until then you may answer yourself.`,
     "Answer yourself, without starting members, when the request is a question about the team or its results, or too small to split."
   ];
 }
@@ -7517,17 +7581,31 @@ function delegationRules(team) {
     "5. Report what each role did, what was checked and what is left. Your reply after collecting the results is recorded as the batch's summary."
   ];
 }
-function teamRules() {
+function teamRules(team) {
+  const auto = team.autoApprove === true;
   return [
     `## Team mode (${MODE_SPECS.team.pattern})`,
     "You are the team's liaison and lead. You work out the requirement with the user, plan the work as tasks on a shared task board, approve and check the members' work, and integrate the result. Never pass the user's message on as it is.",
     "1. Intake: restate the request in your own words and ask what you need to know: scope, acceptance criteria, constraints, priorities, which roles should take part. Ask at most five questions at a time. During intake, do not start members and do not change files; reading the repository is fine.",
-    `2. Brief and plan: write the brief (title, goal, requirements, acceptance criteria, constraints, out of scope) and break the work into tasks: a title, details saying what done means, the role that should do it (or none for anyone), the earlier tasks it waits for, and the files it will change. Set planApproval when the user wants to approve how members go about their tasks. Record it all with \`${T.brief}\`, show the brief and the tasks to the user, ask them to confirm or correct, and end your turn.`,
-    `3. Only after the user replies to confirm it, run \`${T.kickoff}\` with \`userConfirmation\` set to their confirming words, quoted exactly. The plugin checks that the user sent them after the brief was recorded (the user may also press Confirm in the Ensemble panel). After a correction, record it again with \`${T.brief}\`.`,
+    `2. Brief and plan: write the brief (title, goal, requirements, acceptance criteria, constraints, out of scope) and break the work into tasks: a title, details saying what done means, the role that should do it (or none for anyone), the earlier tasks it waits for, and the files it will change. Set planApproval when the user wants to approve how members go about their tasks. Record it all with \`${T.brief}\`${auto ? "." : ", show the brief and the tasks to the user, ask them to confirm or correct, and end your turn."}`,
+    auto ? `3. This team auto-approves briefs: \`${T.brief}\` starts the team at once, without asking the user. Show the user the brief and the tasks for their information, without asking them to confirm, and end your turn. Run \`${T.kickoff}\` (no \`userConfirmation\`) only when that start failed.` : `3. Only after the user replies to confirm it, run \`${T.kickoff}\` with \`userConfirmation\` set to their confirming words, quoted exactly. The plugin checks that the user sent them after the brief was recorded (the user may also press Confirm in the Ensemble panel). After a correction, record it again with \`${T.brief}\`.`,
     "4. The run: the plugin posts the brief, puts the tasks on the board and starts a member for each role. Members claim ready tasks, mark them done with what they changed, and take the next one. The plugin hands open tasks to idle members and starts members for roles with work. Members message each other and you through the board. After the work the plugin runs a review round: members check each other's done tasks and send back what doesn't meet the brief.",
     `5. Lead the run without waiting in it: after \`${T.kickoff}\`, end your turn. The plugin messages you when a plan waits for your approval, a member writes to you or needs the user, and when a round has finished; messages to you also come back in your command output. Approve plans or send them back with feedback (\`${T.tasks}\`); answer questions (\`${T.broadcast}\` to several members, \`${T.send}\` to one); add, reassign, reopen with feedback, or drop tasks (\`${T.tasks}\`); then end your turn again. \`${T.wait}\` returns at once with what has come in.`,
     `6. Integrate: when the plugin tells you the run has finished, read the board (\`${T.board}\`), check every acceptance criterion against the done tasks, send back tasks that miss one and end your turn until they are done again. Then report to the user what was done, how it was checked and what is left.`,
     `7. When the user accepts the result, run \`${T.close}\`. A follow-up that changes the requirement goes through intake again.`
+  ];
+}
+function swarmRules(team) {
+  const auto = team.autoApprove === true;
+  return [
+    `## Swarm mode (${MODE_SPECS.swarm.pattern})`,
+    "You set a goal and the team carries it. You do intake, agree a goal and success criteria with the user, then hand the goal to one member; from there the work passes between members until someone reports back to you, and you sum up.",
+    "1. Intake: restate the request in your own words and ask what you need to know: scope, success criteria, constraints, which roles should take part. Ask at most five questions at a time. During intake, do not start members and do not change files; reading the repository is fine.",
+    `2. Brief and goal: write a brief with a title, a goal and success criteria. Record it with \`${T.brief}\`${auto ? "; this team auto-approves briefs, so the swarm starts at once. Show the brief for the user's information without asking them to confirm, and end your turn." : ", show it to the user, ask them to confirm or correct, and end your turn."}`,
+    auto ? `3. Run \`${T.kickoff}\` (no \`userConfirmation\`) only when the automatic start failed.` : `3. Only after the user confirms, run \`${T.kickoff}\` with \`userConfirmation\` set to their confirming words, quoted exactly. In \`kickoff\` also name the entry member (\`entryRole\`): the role or candidate that receives the goal first. The plugin sends it the goal and your opening context.`,
+    `4. End your turn. The swarm runs on its own: members pass the work to each other with \`${M.handoff}\`. The plugin wakes you when a member reports back or needs attention.`,
+    `5. When the plugin tells you all results are in, run \`${T.wait}\` to collect them. Check every success criterion, then reply to the user: what was done, how it was checked, and what is left. Your reply is recorded as the swarm's summary.`,
+    `6. When the user accepts the result, run \`${T.close}\`. A follow-up that changes the goal goes through intake again.`
   ];
 }
 function orchestratorPrompt(team, source) {
@@ -7552,7 +7630,9 @@ function orchestratorPrompt(team, source) {
     "",
     ...delegationRules(team),
     "",
-    ...teamRules(),
+    ...teamRules(team),
+    "",
+    ...swarmRules(team),
     "",
     "## Rules",
     `- Start and message members only with \`${TEAM_BIN}\`. Never start them yourself with \`orca agent launch\`, \`orca orchestration\`, sub-agents or other tools: \`${TEAM_BIN}\` gives each role its own agent, model and place on the team's dashboard.`,
@@ -7582,7 +7662,7 @@ function memberSystemPrompt(team, role) {
     role.folders.length ? `Your folders: ${role.folders.join(", ")}. Stay inside them unless a task says otherwise.` : "You have no folder limit, but keep to what your task asks.",
     role.instructions.trim() ? `Role notes: ${role.instructions.trim()}` : "",
     `You reach the team only through the \`${TEAM_BIN}\` command on your PATH (\`${TEAM_BIN} <command> '<json>'\`, or the JSON on stdin; \`${TEAM_BIN} help\` lists the commands). If \`${TEAM_BIN}\` is not found (a login profile can rebuild PATH), run \`"$AGENT_TEAM_BIN/${TEAM_BIN}"\` instead. Messages for you are added to the output of any ${TEAM_BIN} command you run.`,
-    `Each message from the lead says what kind of run it is: a delegation task, which you do alone and finish with \`${M.report}\`, or a team run with a shared task board and message board, which you use through \`${M.read}\`, \`${M.task}\`, \`${M.post}\` and \`${M.claim}\`.`
+    `Each message from the lead says what kind of run it is: a delegation task, which you do alone and finish with \`${M.report}\`; a team run with a shared task board and message board, which you use through \`${M.read}\`, \`${M.task}\`, \`${M.post}\` and \`${M.claim}\`; or a swarm run, where you receive a goal or a handoff and can pass work to other members with \`${M.handoff}\`, use the board through \`${M.read}\`, \`${M.post}\` and \`${M.claim}\`, and return your result to the lead with \`${M.report}\`.`
   ].filter(Boolean).join("\n");
 }
 function roleHeader(role) {
@@ -7708,6 +7788,9 @@ function leadNoticePrompt(run) {
     const stalled = stalledLine(run);
     return `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id} "${run.title}" finished round ${run.round} of ${run.rounds}${open2 ? ` with ${open2} task${open2 === 1 ? "" : "s"} still open` : ""}.${stalled ? ` ${stalled}` : ""} Run \`${T.wait}\` (it returns at once) and \`${T.board}\` to read the board, check the done tasks against the brief's acceptance criteria, send back what misses them (\`${T.tasks}\`), and report to the user.`;
   }
+  if (run.mode === "swarm") {
+    return `${PLUGIN_MESSAGE_PREFIX} Swarm run ${run.id} "${run.title}": all members have reported back. Run \`${T.wait}\` (it returns at once) to collect their results, check every success criterion, then report to the user. Your reply is recorded as the swarm's summary.`;
+  }
   return `${PLUGIN_MESSAGE_PREFIX} Delegation run ${run.id} "${run.title}": every member has finished. Run \`${T.wait}\` (it returns at once) to collect their results, then report to the user.`;
 }
 function leadAttentionPrompt(run, mail, attention) {
@@ -7734,6 +7817,41 @@ function chatNote(bin, shim = null) {
     `Team messages from the lead or other members arrive as Orca mail (a message from "Ensemble"). Answer with \`${TEAM_BIN}\` tools, such as ${M.report}, not with \`orca orchestration reply\`.`
   ].join("\n");
 }
+function swarmKickoffPrompt(run, brief, roster, role, header = "") {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Swarm run ${run.id} started. The user and the lead agreed this goal:`,
+    "",
+    briefText(brief),
+    "",
+    "## Members in this swarm",
+    ...rosterLines(roster),
+    `You are "${role.name}" — the entry member. You receive the goal first.${header ? ` ${header}` : ""}`,
+    "",
+    "## How the swarm works",
+    ...swarmBoardProtocol(run)
+  ].join("\n");
+}
+function handoffPrompt(run, fromTitle, taskTitle, context) {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Swarm run ${run.id}: ${fromTitle} is handing you ${taskTitle ? `task "${taskTitle}"` : "their work"}.`,
+    "",
+    context.trim() ? `## What they did and what is left
+${context.trim()}` : "## What is left\n(See the board for context.)",
+    "",
+    "## What to do",
+    `Read the board (\`${M.read}\`) for the goal and the full context. Continue from where they left off.`,
+    `When you are done: if someone else should carry on, pass it with \`${M.handoff}\` and your progress notes. If the goal is fully met, return your result to the lead with \`${M.report}\` and end your turn.`
+  ].join("\n");
+}
+function swarmBoardProtocol(run) {
+  return [
+    `- Read the board first (\`${M.read}\`): it shows the goal brief and any posts.`,
+    `- Claim files you will edit with \`${M.claim}\`. A path another member holds is refused: ask them on the board.`,
+    `- Post findings, questions and answers with \`${M.post}\` (set \`to\` to roles, a member's title, "lead" or "${TO_ALL}"). Messages for you arrive in the output of any ${TEAM_BIN} command and wake you when you are idle.`,
+    `- When a part of the work is better done by another member: use \`${M.handoff}\` (fields: role or title of the receiver, context with your progress and what is left). The receiver is woken with your note.`,
+    `- When the goal is fully met and you have no one to hand off to: return your result to the lead with \`${M.report}\` (field result: what you changed, how you checked it, at most 300 words) and end your turn.`
+  ];
+}
 function memberStartPrompt(team, role, work) {
   return `${memberSystemPrompt(team, role)}
 
@@ -7747,6 +7865,7 @@ __export(prompt_zh_exports, {
   broadcastPrompt: () => broadcastPrompt2,
   chatNote: () => chatNote2,
   delegationTaskPrompt: () => delegationTaskPrompt2,
+  handoffPrompt: () => handoffPrompt2,
   leadAttentionPrompt: () => leadAttentionPrompt2,
   leadNoticePrompt: () => leadNoticePrompt2,
   leadStartPrompt: () => leadStartPrompt2,
@@ -7759,6 +7878,7 @@ __export(prompt_zh_exports, {
   planWaitingPrompt: () => planWaitingPrompt2,
   roleHeader: () => roleHeader2,
   stalledLine: () => stalledLine2,
+  swarmKickoffPrompt: () => swarmKickoffPrompt2,
   taskReminderPrompt: () => taskReminderPrompt2,
   teamChangedMessage: () => teamChangedMessage2,
   teamKickoffPrompt: () => teamKickoffPrompt2,
@@ -7784,13 +7904,15 @@ function candidateList2(team) {
   ]);
 }
 var MODE_LINE2 = {
-  auto: "auto（自动）：为每个请求选择团队模式或委派模式。",
+  auto: "auto（自动）：为每个请求选择团队模式、委派模式或蜂群模式。",
   team: "team（团队模式）：每个请求都先做需求对接，再进行一次团队运行。",
   delegation: "delegation（委派模式）：拆分每个请求，把各部分委派出去。",
+  swarm: "swarm（蜂群模式）：协调器与用户商定目标，把目标交给一个入口成员，工作在成员之间传递，最后汇报给协调器。",
   none: "none（无）：不协作。你自己完成工作，不启动任何成员。"
 };
 var TEAM_FIT = "各部分相互依赖、需要作为一个整体商定（多个角色都要对接的接口、跨模块的改动、需要多个角色评审的设计），需求还不明确，或者需要验证多个假设、由成员互相纠正";
 var DELEGATION_FIT = "请求可以拆成归属明确、彼此无需沟通就能完成的部分（相互独立的功能、按领域分别调研、只读的探索）";
+var SWARM_FIT = "需求会随工作推进而逐渐明朗：下一步取决于上一个成员的发现，角色和边界无法预先确定，把工作传递下去比提前规划每一步更高效";
 function commandUsage2() {
   return [
     `## ${TEAM_BIN} 命令`,
@@ -7808,9 +7930,9 @@ function modeRules2() {
   return [
     "## 选择模式",
     `处理请求之前，先运行 \`${T2.status}\`。它会报告本会话当前的模式（用户可以切换）、团队、你组建的角色以及正在进行的运行。按它报告的模式执行：`,
-    "- team（团队模式）或 delegation（委派模式）：使用该模式。",
+    "- team（团队模式）、delegation（委派模式）或 swarm（蜂群模式）：使用该模式。",
     `- none（无）：像单个智能体一样自己完成工作；绝不启动成员（\`${T2.delegate}\` 和 \`${T2.kickoff}\` 会被拒绝）。`,
-    `- auto（自动）：为这个请求选择团队模式或委派模式。团队模式适用于：${TEAM_FIT}。委派模式适用于：${DELEGATION_FIT}。用一句话说明你选了哪种模式以及原因。用户指定了模式时，就用该模式。你启动的第一次运行会把本会话永久固定为该模式，所以要慎重选择；在此之前你可以自己回答。`,
+    `- auto（自动）：为这个请求选择团队模式、委派模式或蜂群模式。团队模式适用于：${TEAM_FIT}。委派模式适用于：${DELEGATION_FIT}。蜂群模式适用于：${SWARM_FIT}。用一句话说明你选了哪种模式以及原因。用户指定了模式时，就用该模式。你启动的第一次运行会把本会话永久固定为该模式，所以要慎重选择；在此之前你可以自己回答。`,
     "如果请求是关于团队或其结果的问题，或者小到不值得拆分，就自己回答，不启动成员。"
   ];
 }
@@ -7836,17 +7958,31 @@ function delegationRules2(team) {
     "5. 汇报每个角色做了什么、检查了什么、还剩什么。你收集完结果后的回复会记录为这一批的总结。"
   ];
 }
-function teamRules2() {
+function teamRules2(team) {
+  const auto = team.autoApprove === true;
   return [
     `## 团队模式（${MODE_SPECS.team.pattern}）`,
     "你是团队的需求对接人和负责人。你和用户一起理清需求，把工作规划成共享任务板上的任务，审批并检查成员的工作，最后整合结果。绝不把用户的消息原样转给成员。",
     "1. 需求对接：用你自己的话复述请求，并询问你需要知道的内容：范围、验收标准、约束、优先级、哪些角色应参与。每次最多问五个问题。需求对接期间，不要启动成员，也不要修改文件；可以阅读代码库。",
-    `2. 需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。用户希望审批成员的做法时，设置 planApproval（计划审批）。用 \`${T2.brief}\` 记录这一切，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。`,
-    `3. 只有在用户回复确认之后，才运行 \`${T2.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。插件会检查这句话是用户在需求简报记录之后发出的（用户也可以在「智能体团队」面板中点「确认」）。用户提出修正后，用 \`${T2.brief}\` 重新记录。`,
+    `2. 需求简报和计划：写出需求简报（标题、目标、需求、验收标准、约束、不在范围内的内容），并把工作拆成任务：标题、说明（写清怎样算完成）、应由哪个角色来做（或不指定，任何人都可以做）、它要等待的前置任务，以及它会修改的文件。用户希望审批成员的做法时，设置 planApproval（计划审批）。用 \`${T2.brief}\` 记录这一切${auto ? "。" : "，把需求简报和任务展示给用户，请用户确认或修正，然后结束你的回合。"}`,
+    auto ? `3. 本团队开启了自动审批：\`${T2.brief}\` 记录后立即启动团队，不再请用户确认。把需求简报和任务告知用户（不要请对方确认），然后结束你的回合。只有那次启动失败时，才运行 \`${T2.kickoff}\`（不需要 \`userConfirmation\`）。` : `3. 只有在用户回复确认之后，才运行 \`${T2.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。插件会检查这句话是用户在需求简报记录之后发出的（用户也可以在「智能体团队」面板中点「确认」）。用户提出修正后，用 \`${T2.brief}\` 重新记录。`,
     "4. 运行过程：插件会发布需求简报，把任务放上任务板，并为每个角色启动一个成员。成员认领就绪的任务，完成后标记为完成并写明改了什么，然后接下一个。插件会把未领取的任务交给空闲的成员，并为有工作的角色启动成员。成员之间以及成员和你之间通过黑板发消息。工作完成后，插件会进行一轮评审：成员互相检查对方已完成的任务，把不符合需求简报的打回。",
     `5. 主持运行但不要在其中等待：\`${T2.kickoff}\` 之后结束你的回合。有计划等你审批、有成员给你发消息或需要用户处理、某一轮结束时，插件会给你发消息；发给你的消息也会出现在命令输出中。批准计划，或附上反馈打回（\`${T2.tasks}\`）；回答问题（\`${T2.broadcast}\` 发给多个成员，\`${T2.send}\` 发给一个成员）；新增、重新分配、附上反馈重开或取消任务（\`${T2.tasks}\`）；然后再次结束回合。\`${T2.wait}\` 会立即返回已收到的内容。`,
     `6. 整合：插件告诉你运行结束后，阅读黑板（\`${T2.board}\`），对照已完成的任务逐条检查每个验收标准，把未达标的任务打回，然后结束回合直到它们重新完成。之后向用户汇报完成了什么、如何检查的、还剩什么。`,
     `7. 用户接受结果后，运行 \`${T2.close}\`。修改了需求的后续请求要重新走需求对接。`
+  ];
+}
+function swarmRules2(team) {
+  const auto = team.autoApprove === true;
+  return [
+    `## 蜂群模式（${MODE_SPECS.swarm.pattern}）`,
+    "你确定目标，团队来执行。你与用户做需求对接，商定目标和成功标准，然后把目标交给一个入口成员；之后工作在成员之间传递，直到有人把结果交回给你，你再汇总。",
+    "1. 需求对接：用你自己的话复述请求，询问你需要知道的内容：范围、成功标准、约束、哪些角色应参与。每次最多问五个问题。需求对接期间，不要启动成员，也不要修改文件；可以阅读代码库。",
+    `2. 需求简报和目标：写一份需求简报，包含标题、目标和成功标准。用 \`${T2.brief}\` 记录${auto ? "，本团队开启了自动审批，蜂群会立即启动。把需求简报告知用户（不要请对方确认），然后结束你的回合。" : "，把需求简报展示给用户，请用户确认或修正，然后结束你的回合。"}`,
+    auto ? `3. 只有那次启动失败时，才运行 \`${T2.kickoff}\`（不需要 \`userConfirmation\`）。` : `3. 只有在用户回复确认之后，才运行 \`${T2.kickoff}\`，并把 \`userConfirmation\` 设为用户确认的原话，逐字引用。在 \`kickoff\` 里还要指定入口成员（\`entryRole\`）：第一个接到目标的角色或候选成员。插件会把目标和你的开场说明发给它。`,
+    `4. 结束你的回合。蜂群自主运行：成员用 \`${M2.handoff}\` 把工作传给彼此。有成员把结果交回给你或需要关注时，插件会唤醒你。`,
+    `5. 插件告诉你所有结果都已交回后，运行 \`${T2.wait}\`（会立即返回）收集结果。逐条检查成功标准，然后用简体中文向用户汇报：做了什么、如何检查的、还剩什么。你的回复会记录为这次蜂群运行的总结。`,
+    `6. 用户接受结果后，运行 \`${T2.close}\`。修改了目标的后续请求要重新走需求对接。`
   ];
 }
 function orchestratorPrompt2(team, source) {
@@ -7872,7 +8008,9 @@ function orchestratorPrompt2(team, source) {
     "",
     ...delegationRules2(team),
     "",
-    ...teamRules2(),
+    ...teamRules2(team),
+    "",
+    ...swarmRules2(team),
     "",
     "## 规则",
     `- 只能用 \`${TEAM_BIN}\` 启动成员和给成员发消息。绝不自己用 \`orca agent launch\`、\`orca orchestration\`、子智能体或其他工具启动成员：\`${TEAM_BIN}\` 会为每个角色设置它自己的智能体、模型，以及在团队仪表盘上的位置。`,
@@ -7903,7 +8041,7 @@ function memberSystemPrompt2(team, role) {
     role.folders.length ? `你的文件夹：${role.folders.join(", ")}。除非任务另有说明，不要超出这些文件夹。` : "你没有文件夹限制，但只做任务要求的事。",
     role.instructions.trim() ? `角色说明：${role.instructions.trim()}` : "",
     `你只能通过 PATH 中的 \`${TEAM_BIN}\` 命令联系团队（\`${TEAM_BIN} <command> '<json>'\`，或通过 stdin 传入 JSON；\`${TEAM_BIN} help\` 列出所有命令）。如果找不到 \`${TEAM_BIN}\`（登录 profile 可能重建了 PATH），改运行 \`"$AGENT_TEAM_BIN/${TEAM_BIN}"\`。发给你的消息会附在你运行的任何 ${TEAM_BIN} 命令的输出里。`,
-    `协调器的每条消息都会说明这是哪种运行：委派任务，由你独自完成，最后用 \`${M2.report}\` 汇报；或者团队运行，有共享的任务板和黑板，你通过 \`${M2.read}\`、\`${M2.task}\`、\`${M2.post}\` 和 \`${M2.claim}\` 使用它们。`
+    `协调器的每条消息都会说明这是哪种运行：委派任务，由你独自完成，最后用 \`${M2.report}\` 汇报；团队运行，有共享的任务板和黑板，你通过 \`${M2.read}\`、\`${M2.task}\`、\`${M2.post}\` 和 \`${M2.claim}\` 使用它们；或者蜂群运行，你会收到一个目标或一次交接，可以用 \`${M2.handoff}\` 把工作传给其他成员，用 \`${M2.read}\`、\`${M2.post}\` 和 \`${M2.claim}\` 使用黑板，最后用 \`${M2.report}\` 把结果交回协调器。`
   ].filter(Boolean).join("\n");
 }
 function roleHeader2(role) {
@@ -8030,6 +8168,9 @@ function leadNoticePrompt2(run) {
     const stalled = stalledLine2(run);
     return `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}「${run.title}」的第 ${run.round}/${run.rounds} 轮已结束${open2 ? `，还有 ${open2} 个任务未完成` : ""}。${stalled}运行 \`${T2.wait}\`（会立即返回）和 \`${T2.board}\` 阅读黑板，对照需求简报的验收标准检查已完成的任务，把未达标的打回（\`${T2.tasks}\`），然后用简体中文向用户汇报。`;
   }
+  if (run.mode === "swarm") {
+    return `${PLUGIN_MESSAGE_PREFIX} 蜂群运行 ${run.id}「${run.title}」：所有成员都已把结果交回。运行 \`${T2.wait}\`（会立即返回）收集结果，逐条检查成功标准，然后用简体中文向用户汇报。你的回复会记录为这次蜂群运行的总结。`;
+  }
   return `${PLUGIN_MESSAGE_PREFIX} 委派运行 ${run.id}「${run.title}」：所有成员都已完成。运行 \`${T2.wait}\`（会立即返回）收集他们的结果，然后用简体中文向用户汇报。`;
 }
 function leadAttentionPrompt2(run, mail, attention) {
@@ -8057,6 +8198,42 @@ function chatNote2(bin, shim = null) {
     `协调器和其他成员的消息会以 Orca 邮件的形式送达（发件人是「Ensemble」）。请用 \`${TEAM_BIN}\` 的工具回复，例如 ${M2.report}，不要用 \`orca orchestration reply\`。`
   ].join("\n");
 }
+function swarmBoardProtocol2(run) {
+  return [
+    `- 先运行 \`${M2.read}\`：它会显示目标需求简报和所有帖子。`,
+    `- 编辑文件之前，先用 \`${M2.claim}\` 认领它们。其他成员持有的路径会被拒绝：在黑板上询问对方。`,
+    `- 用 \`${M2.post}\` 发帖（\`to\` 设为角色名、成员标题、"lead" 或 "${TO_ALL}"）。发给你的消息会附在你运行的任何 ${TEAM_BIN} 命令的输出里；你空闲时，它们也会唤醒你。`,
+    `- 有一部分工作更适合由另一个成员来做时：用 \`${M2.handoff}\`（字段：接手方的角色或标题，以及你的进展说明和还剩什么）。接手方会收到你的说明并被唤醒。`,
+    `- 目标已完全达成、也没有可交接的人时：用 \`${M2.report}\`（字段 result：你改了什么、如何检查的，不超过 500 字）把结果交回协调器，然后结束你的回合。`,
+    "- 用简体中文回复、发帖和汇报；代码、文件名和命令参数保持原样。"
+  ];
+}
+function swarmKickoffPrompt2(run, brief, roster, role, header = "") {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} 蜂群运行 ${run.id} 已启动。用户和协调器已商定这份目标：`,
+    "",
+    briefText(brief, "zh"),
+    "",
+    "## 本次蜂群的成员",
+    ...rosterLines2(roster),
+    `你是「${role.name}」。入口成员，第一个接到目标。${header}`,
+    "",
+    "## 蜂群如何工作",
+    ...swarmBoardProtocol2(run)
+  ].join("\n");
+}
+function handoffPrompt2(run, fromTitle, taskTitle, context) {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} 蜂群运行 ${run.id}：${fromTitle}正在把${taskTitle ? `「${taskTitle}」` : "工作"}交给你。`,
+    "",
+    context.trim() ? `## 对方做了什么、还剩什么
+${context.trim()}` : "## 还剩什么\n（请阅读黑板了解上下文。）",
+    "",
+    "## 接下来怎么做",
+    `阅读黑板（\`${M2.read}\`）了解目标和完整上下文，从对方停下的地方继续。`,
+    `做完后：如果有更合适的成员继续，用 \`${M2.handoff}\` 把工作和进展说明传给对方。如果目标已完全达成，用 \`${M2.report}\` 把结果交回协调器，然后结束你的回合。`
+  ].join("\n");
+}
 function memberStartPrompt2(team, role, work) {
   return `${memberSystemPrompt2(team, role)}
 
@@ -8070,6 +8247,7 @@ __export(prompt_zh_hant_exports, {
   broadcastPrompt: () => broadcastPrompt3,
   chatNote: () => chatNote3,
   delegationTaskPrompt: () => delegationTaskPrompt3,
+  handoffPrompt: () => handoffPrompt3,
   leadAttentionPrompt: () => leadAttentionPrompt3,
   leadNoticePrompt: () => leadNoticePrompt3,
   leadStartPrompt: () => leadStartPrompt3,
@@ -8082,6 +8260,7 @@ __export(prompt_zh_hant_exports, {
   planWaitingPrompt: () => planWaitingPrompt3,
   roleHeader: () => roleHeader3,
   stalledLine: () => stalledLine3,
+  swarmKickoffPrompt: () => swarmKickoffPrompt3,
   taskReminderPrompt: () => taskReminderPrompt3,
   teamChangedMessage: () => teamChangedMessage3,
   teamKickoffPrompt: () => teamKickoffPrompt3,
@@ -8107,13 +8286,15 @@ function candidateList3(team) {
   ]);
 }
 var MODE_LINE3 = {
-  auto: "auto（自動）：為每個請求選擇團隊模式或委派模式。",
+  auto: "auto（自動）：為每個請求選擇團隊模式、委派模式或蜂群模式。",
   team: "team（團隊模式）：每個請求都先做需求釐清，再進行一次團隊執行。",
   delegation: "delegation（委派模式）：拆分每個請求，把各部分委派出去。",
+  swarm: "swarm（蜂群模式）：協調者與使用者議定目標，把目標交給一個入口成員，工作在成員之間傳遞，最後回報給協調者。",
   none: "none（無）：不協作。你自己完成工作，不啟動任何成員。"
 };
 var TEAM_FIT2 = "各部分彼此相依、需要當作一個整體來議定（多個角色都要串接的介面、跨模組的修改、需要多個角色審查的設計），需求還不明確，或者需要驗證多個假設、由成員互相修正";
 var DELEGATION_FIT2 = "請求可以拆成歸屬明確、彼此不必溝通就能完成的部分（互相獨立的功能、依領域分別研究、唯讀的探索）";
+var SWARM_FIT2 = "需求會隨工作推進而逐漸明朗：下一步取決於上一個成員的發現，角色和邊界無法預先確定，把工作傳遞下去比事先規劃每一步更有效率";
 function commandUsage3() {
   return [
     `## ${TEAM_BIN} 指令`,
@@ -8131,9 +8312,9 @@ function modeRules3() {
   return [
     "## 選擇模式",
     `處理請求之前，先執行 \`${T3.status}\`。它會回報這個工作階段目前的模式（使用者可以切換）、團隊、你建立的角色以及進行中的執行。依照它回報的模式進行：`,
-    "- team（團隊模式）或 delegation（委派模式）：使用該模式。",
+    "- team（團隊模式）、delegation（委派模式）或 swarm（蜂群模式）：使用該模式。",
     `- none（無）：像單一代理一樣自己完成工作；絕不啟動成員（\`${T3.delegate}\` 和 \`${T3.kickoff}\` 會被拒絕）。`,
-    `- auto（自動）：為這個請求選擇團隊模式或委派模式。團隊模式適用於：${TEAM_FIT2}。委派模式適用於：${DELEGATION_FIT2}。用一句話說明你選了哪種模式以及原因。使用者指定了模式時，就用該模式。你啟動的第一次執行會把這個工作階段永久固定為該模式，所以要審慎選擇；在那之前你可以自己回答。`,
+    `- auto（自動）：為這個請求選擇團隊模式、委派模式或蜂群模式。團隊模式適用於：${TEAM_FIT2}。委派模式適用於：${DELEGATION_FIT2}。蜂群模式適用於：${SWARM_FIT2}。用一句話說明你選了哪種模式以及原因。使用者指定了模式時，就用該模式。你啟動的第一次執行會把這個工作階段永久固定為該模式，所以要審慎選擇；在那之前你可以自己回答。`,
     "如果請求是關於團隊或其結果的問題，或者小到不值得拆分，就自己回答，不啟動成員。"
   ];
 }
@@ -8159,17 +8340,31 @@ function delegationRules3(team) {
     "5. 回報每個角色做了什麼、檢查了什麼、還剩什麼。你收集完結果後的回覆會記錄為這一批的總結。"
   ];
 }
-function teamRules3() {
+function teamRules3(team) {
+  const auto = team.autoApprove === true;
   return [
     `## 團隊模式（${MODE_SPECS.team.pattern}）`,
     "你是團隊的需求窗口和負責人。你和使用者一起釐清需求，把工作規劃成共用任務看板上的任務，審核並檢查成員的工作，最後整合結果。絕不把使用者的訊息原封不動轉給成員。",
     "1. 需求釐清：用你自己的話重述請求，並詢問你需要知道的內容：範圍、驗收標準、限制、優先順序、哪些角色應該參與。每次最多問五個問題。需求釐清期間，不要啟動成員，也不要修改檔案；可以閱讀程式碼庫。",
-    `2. 需求簡報和計畫：寫出需求簡報（標題、目標、需求、驗收標準、限制、不在範圍內的內容），並把工作拆成任務：標題、說明（寫清楚怎樣算完成）、應由哪個角色來做（或不指定，任何人都可以做）、它要等待的前置任務，以及它會修改的檔案。使用者希望審核成員的做法時，設定 planApproval（計畫審核）。用 \`${T3.brief}\` 記錄這一切，把需求簡報和任務呈現給使用者，請使用者確認或修正，然後結束你的回合。`,
-    `3. 只有在使用者回覆確認之後，才執行 \`${T3.kickoff}\`，並把 \`userConfirmation\` 設為使用者確認的原話，逐字引用。外掛會檢查這句話是使用者在需求簡報記錄之後送出的（使用者也可以在「代理團隊」面板中點「確認」）。使用者提出修正後，用 \`${T3.brief}\` 重新記錄。`,
+    `2. 需求簡報和計畫：寫出需求簡報（標題、目標、需求、驗收標準、限制、不在範圍內的內容），並把工作拆成任務：標題、說明（寫清楚怎樣算完成）、應由哪個角色來做（或不指定，任何人都可以做）、它要等待的前置任務，以及它會修改的檔案。使用者希望審核成員的做法時，設定 planApproval（計畫審核）。用 \`${T3.brief}\` 記錄這一切${auto ? "。" : "，把需求簡報和任務呈現給使用者，請使用者確認或修正，然後結束你的回合。"}`,
+    auto ? `3. 本團隊開啟了自動核准：\`${T3.brief}\` 記錄後立即啟動團隊，不再請使用者確認。把需求簡報和任務告知使用者（不要請對方確認），然後結束你的回合。只有那次啟動失敗時，才執行 \`${T3.kickoff}\`（不需要 \`userConfirmation\`）。` : `3. 只有在使用者回覆確認之後，才執行 \`${T3.kickoff}\`，並把 \`userConfirmation\` 設為使用者確認的原話，逐字引用。外掛會檢查這句話是使用者在需求簡報記錄之後送出的（使用者也可以在「代理團隊」面板中點「確認」）。使用者提出修正後，用 \`${T3.brief}\` 重新記錄。`,
     "4. 執行過程：外掛會發布需求簡報，把任務放上任務看板，並為每個角色啟動一個成員。成員認領就緒的任務，完成後標記為完成並寫明改了什麼，然後接下一個。外掛會把沒人認領的任務交給閒置的成員，並為有工作的角色啟動成員。成員之間以及成員和你之間透過黑板傳訊息。工作完成後，外掛會進行一輪審查：成員互相檢查對方已完成的任務，把不符合需求簡報的退回。",
     `5. 主持執行但不要在其中等待：\`${T3.kickoff}\` 之後結束你的回合。有計畫等你審核、有成員傳訊息給你或需要使用者處理、某一輪結束時，外掛會傳訊息給你；給你的訊息也會出現在指令輸出中。核准計畫，或附上意見退回（\`${T3.tasks}\`）；回答問題（\`${T3.broadcast}\` 傳給多個成員，\`${T3.send}\` 傳給一個成員）；新增、重新分派、附上意見重開或取消任務（\`${T3.tasks}\`）；然後再次結束回合。\`${T3.wait}\` 會立即回傳已收到的內容。`,
     `6. 整合：外掛告訴你執行結束後，閱讀黑板（\`${T3.board}\`），對照已完成的任務逐條檢查每個驗收標準，把未達標的任務退回，然後結束回合直到它們重新完成。之後向使用者回報完成了什麼、如何檢查的、還剩什麼。`,
     `7. 使用者接受結果後，執行 \`${T3.close}\`。修改了需求的後續請求要重新進行需求釐清。`
+  ];
+}
+function swarmRules3(team) {
+  const auto = team.autoApprove === true;
+  return [
+    `## 蜂群模式（${MODE_SPECS.swarm.pattern}）`,
+    "你確定目標，團隊來執行。你與使用者做需求釐清，議定目標和成功標準，然後把目標交給一個入口成員；之後工作在成員之間傳遞，直到有人把結果交回給你，你再彙整。",
+    "1. 需求釐清：用你自己的話重述請求，並詢問你需要知道的內容：範圍、成功標準、限制、哪些角色應該參與。每次最多問五個問題。需求釐清期間，不要啟動成員，也不要修改檔案；可以閱讀程式碼庫。",
+    `2. 需求簡報和目標：寫一份需求簡報，包含標題、目標和成功標準。用 \`${T3.brief}\` 記錄${auto ? "，本團隊開啟了自動核准，蜂群會立即啟動。把需求簡報告知使用者（不要請對方確認），然後結束你的回合。" : "，把需求簡報呈現給使用者，請使用者確認或修正，然後結束你的回合。"}`,
+    auto ? `3. 只有那次啟動失敗時，才執行 \`${T3.kickoff}\`（不需要 \`userConfirmation\`）。` : `3. 只有在使用者回覆確認之後，才執行 \`${T3.kickoff}\`，並把 \`userConfirmation\` 設為使用者確認的原話，逐字引用。在 \`kickoff\` 裡還要指定入口成員（\`entryRole\`）：第一個接到目標的角色或候選成員。外掛會把目標和你的開場說明傳給它。`,
+    `4. 結束你的回合。蜂群自主執行：成員用 \`${M3.handoff}\` 把工作傳給彼此。有成員把結果交回給你或需要關注時，外掛會喚醒你。`,
+    `5. 外掛告訴你所有結果都已交回後，執行 \`${T3.wait}\`（會立即回傳）收集結果。逐條檢查成功標準，然後用繁體中文向使用者回報：做了什麼、如何檢查的、還剩什麼。你的回覆會記錄為這次蜂群執行的總結。`,
+    `6. 使用者接受結果後，執行 \`${T3.close}\`。修改了目標的後續請求要重新進行需求釐清。`
   ];
 }
 function orchestratorPrompt3(team, source) {
@@ -8195,7 +8390,9 @@ function orchestratorPrompt3(team, source) {
     "",
     ...delegationRules3(team),
     "",
-    ...teamRules3(),
+    ...teamRules3(team),
+    "",
+    ...swarmRules3(team),
     "",
     "## 規則",
     `- 只能用 \`${TEAM_BIN}\` 啟動成員和傳訊息給成員。絕不自己用 \`orca agent launch\`、\`orca orchestration\`、子代理或其他工具啟動成員：\`${TEAM_BIN}\` 會為每個角色設定它自己的代理、模型，以及在團隊儀表板上的位置。`,
@@ -8226,7 +8423,7 @@ function memberSystemPrompt3(team, role) {
     role.folders.length ? `你的資料夾：${role.folders.join(", ")}。除非任務另有說明，不要超出這些資料夾。` : "你沒有資料夾限制，但只做任務要求的事。",
     role.instructions.trim() ? `角色說明：${role.instructions.trim()}` : "",
     `你只能透過 PATH 中的 \`${TEAM_BIN}\` 指令聯繫團隊（\`${TEAM_BIN} <command> '<json>'\`，或透過 stdin 傳入 JSON；\`${TEAM_BIN} help\` 列出所有指令）。如果找不到 \`${TEAM_BIN}\`（登入 profile 可能重建了 PATH），改為執行 \`"$AGENT_TEAM_BIN/${TEAM_BIN}"\`。給你的訊息會附在你執行的任何 ${TEAM_BIN} 指令的輸出中。`,
-    `協調者的每則訊息都會說明這是哪種執行：委派任務，由你獨自完成，最後用 \`${M3.report}\` 回報；或者團隊執行，有共用的任務看板和黑板，你透過 \`${M3.read}\`、\`${M3.task}\`、\`${M3.post}\` 和 \`${M3.claim}\` 使用它們。`
+    `協調者的每則訊息都會說明這是哪種執行：委派任務，由你獨自完成，最後用 \`${M3.report}\` 回報；團隊執行，有共用的任務看板和黑板，你透過 \`${M3.read}\`、\`${M3.task}\`、\`${M3.post}\` 和 \`${M3.claim}\` 使用它們；或者蜂群執行，你會收到一個目標或一次交接，可以用 \`${M3.handoff}\` 把工作傳給其他成員，用 \`${M3.read}\`、\`${M3.post}\` 和 \`${M3.claim}\` 使用黑板，最後用 \`${M3.report}\` 把結果交回協調者。`
   ].filter(Boolean).join("\n");
 }
 function roleHeader3(role) {
@@ -8353,6 +8550,9 @@ function leadNoticePrompt3(run) {
     const stalled = stalledLine3(run);
     return `${PLUGIN_MESSAGE_PREFIX} 團隊執行 ${run.id}「${run.title}」的第 ${run.round}/${run.rounds} 輪已結束${open2 ? `，還有 ${open2} 個任務未完成` : ""}。${stalled}執行 \`${T3.wait}\`（會立即回傳）和 \`${T3.board}\` 閱讀黑板，對照需求簡報的驗收標準檢查已完成的任務，把未達標的退回（\`${T3.tasks}\`），然後用繁體中文向使用者回報。`;
   }
+  if (run.mode === "swarm") {
+    return `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id}「${run.title}」：所有成員都已把結果交回。執行 \`${T3.wait}\`（會立即回傳）收集結果，逐條檢查成功標準，然後用繁體中文向使用者回報。你的回覆會記錄為這次蜂群執行的總結。`;
+  }
   return `${PLUGIN_MESSAGE_PREFIX} 委派執行 ${run.id}「${run.title}」：所有成員都已完成。執行 \`${T3.wait}\`（會立即回傳）收集他們的結果，然後用繁體中文向使用者回報。`;
 }
 function leadAttentionPrompt3(run, mail, attention) {
@@ -8378,6 +8578,42 @@ function chatNote3(bin, shim = null) {
   return [
     ...run,
     `協調者和其他成員的訊息會以 Orca 郵件的形式送達（寄件者是「Ensemble」）。請用 \`${TEAM_BIN}\` 的工具回覆，例如 ${M3.report}，不要用 \`orca orchestration reply\`。`
+  ].join("\n");
+}
+function swarmBoardProtocol3(run) {
+  return [
+    `- 先執行 \`${M3.read}\`：它會顯示目標、需求簡報和所有貼文。`,
+    `- 編輯檔案之前，先用 \`${M3.claim}\` 認領它們。其他成員持有的路徑會被拒絕：在黑板上詢問對方。`,
+    `- 用 \`${M3.post}\` 發文（\`to\` 設為角色名、成員標題、"lead" 或 "${TO_ALL}"）。給你的訊息會附在你執行的任何 ${TEAM_BIN} 指令的輸出中；你閒置時，它們也會喚醒你。`,
+    `- 有一部分工作更適合由另一個成員來做時：用 \`${M3.handoff}\`（欄位：接手方的角色或標題，以及你的進展說明和還剩什麼）。接手方會收到你的說明並被喚醒。`,
+    `- 目標已完全達成、也沒有可交接的人時：用 \`${M3.report}\`（欄位 result：你改了什麼、如何檢查的，不超過 500 字）把結果交回協調者，然後結束你的回合。`,
+    "- 用繁體中文回覆、發文和回報；程式碼、檔名和指令參數維持原樣。"
+  ];
+}
+function swarmKickoffPrompt3(run, brief, roster, role, header = "") {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id} 已開始。使用者和協調者已議定這份目標：`,
+    "",
+    briefText(brief, "zh-Hant"),
+    "",
+    "## 本次蜂群的成員",
+    ...rosterLines3(roster),
+    `你是「${role.name}」。入口成員，第一個接到目標。${header}`,
+    "",
+    "## 蜂群如何運作",
+    ...swarmBoardProtocol3(run)
+  ].join("\n");
+}
+function handoffPrompt3(run, fromTitle, taskTitle, context) {
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id}：${fromTitle}正在把${taskTitle ? `「${taskTitle}」` : "工作"}交給你。`,
+    "",
+    context.trim() ? `## 對方做了什麼、還剩什麼
+${context.trim()}` : "## 還剩什麼\n（請閱讀黑板了解脈絡。）",
+    "",
+    "## 接下來怎麼做",
+    `閱讀黑板（\`${M3.read}\`）了解目標和完整脈絡，從對方停下的地方繼續。`,
+    `做完後：如果有更合適的成員繼續，用 \`${M3.handoff}\` 把工作和進展說明傳給對方。如果目標已完全達成，用 \`${M3.report}\` 把結果交回協調者，然後結束你的回合。`
   ].join("\n");
 }
 function memberStartPrompt3(team, role, work) {
@@ -9621,9 +9857,10 @@ function logEvents(run, events, now2) {
 function traceRun(before, after, actor = "plugin") {
   const events = [];
   const add = (component, action, direction, from, to = [], subject = "", note = "") => events.push({ component, action, direction, from, to, subject, note });
-  const prior = before ?? { ...after, brief: null, members: [], posts: [], claims: [], tasks: [], batches: [], leadReadSeq: 0, leadInboxSeq: 0, notifiedRound: 0, round: after.round };
+  const prior = before ?? { ...after, brief: null, members: [], posts: [], claims: [], tasks: [], batches: [], handoffs: [], leadReadSeq: 0, leadInboxSeq: 0, notifiedRound: 0, round: after.round };
   const delegation = after.mode === "delegation";
-  for (const batch of after.batches ?? []) {
+  const swarm = after.mode === "swarm";
+  for (const batch of delegation ? after.batches ?? [] : []) {
     const was = (prior.batches ?? []).find((entry) => entry.round === batch.round && entry.at === batch.at);
     if (!was) {
       if (batch.followUp) add("split", "followup", "in", "lead", [], String(batch.round), clip(batch.title, 120));
@@ -9635,8 +9872,26 @@ function traceRun(before, after, actor = "plugin") {
       add("summary", "deliver", "out", "lead", ["user"], String(batch.round), "");
     }
   }
+  if (swarm) {
+    const lastHandoff = prior.handoffs.at(-1)?.seq ?? 0;
+    for (const handoff2 of after.handoffs.filter((entry) => entry.seq > lastHandoff)) {
+      const subject = handoff2.taskId ?? `H${handoff2.seq}`;
+      if (handoff2.kind === "goal") {
+        add("handoffs", "assign", "out", "lead", [handoff2.to], subject, clip(handoff2.context, 140));
+        if (after.brief) add("brief", "deliver", "out", "lead", [handoff2.to], "", "");
+      } else if (handoff2.kind === "pass") {
+        add("handoffs", "handoff", "in", handoff2.from, [handoff2.to], subject, clip(handoff2.context, 140));
+      } else if (handoff2.kind === "return") {
+        add("handoffs", "report", "in", handoff2.from, ["lead"], subject, clip(handoff2.context, 140));
+      } else {
+        add("summary", "summarize", "in", "lead", [], subject, clip(handoff2.context, 160));
+        add("summary", "deliver", "out", "lead", ["user"], subject, "");
+      }
+    }
+  }
   if (!prior.brief && after.brief) {
     if (after.brief.userConfirmation) add("brief", "confirm", "in", "user", [], "", clip(after.brief.userConfirmation, 160));
+    else if (after.brief.autoApproved) add("brief", "confirm", "in", "plugin", [], "", "");
     add("brief", "publish", "in", "lead", [], "", clip(after.brief.title, 120));
   }
   for (const member of after.members) {
@@ -9670,10 +9925,10 @@ function traceRun(before, after, actor = "plugin") {
   };
   for (const [agentId, paths] of byAgent(after.claims.filter((claim2) => !had.has(key2(claim2))))) add("claims", "claim", "in", agentId, [], paths.join(", "));
   for (const [agentId, paths] of byAgent(prior.claims.filter((claim2) => !has.has(key2(claim2))))) add("claims", "release", "in", agentId, [], paths.join(", "));
-  if (before && after.round > prior.round && !delegation) {
+  if (before && after.round > prior.round && !delegation && !swarm) {
     add("board", "round", "out", actor, after.members.filter((member) => member.state === "working").map((member) => member.agentId), String(after.round));
   }
-  if (before && prior.status === "active" && after.status === "closed") add(delegation ? "summary" : "tasks", "close", "in", actor);
+  if (before && prior.status === "active" && after.status === "closed") add(delegation || swarm ? "summary" : "tasks", "close", "in", actor);
   return events;
 }
 function traceTask(was, task, actor, emit, delegation = false) {
@@ -10596,7 +10851,14 @@ async function closeActive(leadId, lang) {
   if (!active) return null;
   if (!roundComplete(active) && active.members.length) {
     const working = workingMembers(active).map((member) => member.title).join(", ");
-    return inLanguage(lang, `Run ${active.id} (${active.mode} mode) is still working (${working}). End your turn until it finishes (the plugin tells you), or use ${LEAD_TOOLS.send} to adjust it.`, `运行 ${active.id}（${active.mode === "team" ? "团队" : "委派"}模式）还在进行（${working}）。先结束你的回合等它完成（插件会通知你），或用 ${LEAD_TOOLS.send} 调整。`, `執行 ${active.id}（${active.mode === "team" ? "團隊" : "委派"}模式）還在進行（${working}）。先結束你的回合等它完成（外掛會通知你），或用 ${LEAD_TOOLS.send} 調整。`);
+    const modeZh = active.mode === "team" ? "团队" : active.mode === "swarm" ? "蜂群" : "委派";
+    const modeHant = active.mode === "team" ? "團隊" : active.mode === "swarm" ? "蜂群" : "委派";
+    return inLanguage(
+      lang,
+      `Run ${active.id} (${active.mode} mode) is still working (${working}). End your turn until it finishes (the plugin tells you), or use ${LEAD_TOOLS.send} to adjust it.`,
+      `运行 ${active.id}（${modeZh}模式）还在进行（${working}）。先结束你的回合等它完成（插件会通知你），或用 ${LEAD_TOOLS.send} 调整。`,
+      `執行 ${active.id}（${modeHant}模式）還在進行（${working}）。先結束你的回合等它完成（外掛會通知你），或用 ${LEAD_TOOLS.send} 調整。`
+    );
   }
   await store.mutate(active.id, (run) => ({ ...run, status: "closed", claims: [], updatedAt: now() }));
   return null;
@@ -10685,6 +10947,10 @@ async function moveAlong(runId, depth) {
       action = { kind: "remind", run: next, owed };
       return next;
     }
+    if (step.kind === "deliver-handoff") {
+      action = { kind: "handoff", handoffs: step.handoffSeqs.map((seq) => ({ seq, handoff: current.handoffs.find((entry) => entry.seq === seq) })).filter((entry) => entry.handoff) };
+      return current;
+    }
     if (step.kind === "next-round") {
       const started = startRound(current, now());
       action = { kind: "round", run: started };
@@ -10755,7 +11021,7 @@ async function moveAlong(runId, depth) {
     const sent2 = mail.length || attention.length ? await sendWhenIdle(run2.leadAgentId, promptsFor(run2.language).leadAttentionPrompt(run2, mail, attention), 4).catch(() => false) : true;
     if (sent2) {
       await store.mutate(runId, (current) => mail.length ? markInbox(current, "lead", mail.at(-1).seq, now()) : current);
-      if (mail.length || attention.length) await store.log(runId, [{ component: run2.mode === "team" ? "board" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: mail.length ? `#${mail.at(-1).seq}` : "attention", note: excerpt([...mail.map((post) => post.text), ...attention.map((member) => `${member.title}: needs the user`)].join(" · "), 140) }]);
+      if (mail.length || attention.length) await store.log(runId, [{ component: run2.mode === "delegation" ? "reports" : "board", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: mail.length ? `#${mail.at(-1).seq}` : "attention", note: excerpt([...mail.map((post) => post.text), ...attention.map((member) => `${member.title}: needs the user`)].join(" · "), 140) }]);
     } else {
       await store.mutate(runId, (current) => {
         let back = current.leadMailNotified === taken.mail ? { ...current, leadMailNotified: taken.previousMail } : current;
@@ -10792,9 +11058,40 @@ async function moveAlong(runId, depth) {
     return;
   }
   const run = store.get(runId);
+  if (taken.kind === "handoff") {
+    const P = promptsFor(run.language);
+    for (const { seq, handoff: handoff2 } of taken.handoffs) {
+      const receiver = run.members.find((entry) => entry.agentId === handoff2.to);
+      const task = handoff2.taskId ? taskOf(run, handoff2.taskId) : null;
+      const fromMember = run.members.find((entry) => entry.agentId === handoff2.from);
+      const fromTitle = fromMember?.title ?? handoff2.from;
+      const msg = P.handoffPrompt(run, fromTitle, task?.title ?? null, handoff2.context);
+      const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId }).catch(() => null);
+      const spec = ctx ? roleSpec(ctx, receiver?.role ?? handoff2.to) : null;
+      let delivered = false;
+      let agentId = receiver?.agentId ?? "";
+      if (receiver) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
+      if (!delivered && spec) {
+        const started = await dispatch(ctx, run.leadAgentId, spec, msg, run.language).catch(() => null);
+        if (started) {
+          agentId = started.agentId;
+          delivered = true;
+        }
+      }
+      if (delivered) {
+        await store.mutate(runId, (current) => {
+          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec.name, agentId, title: spec.name, task: "" }, now());
+          return resolveHandoff(withMember, seq, agentId, now());
+        });
+        await store.log(runId, [{ component: "handoffs", action: "handoff", direction: "out", from: "plugin", to: [agentId], subject: `H${seq}`, note: "" }]);
+      }
+    }
+    await advance(runId, depth + 1);
+    return;
+  }
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
   if (!sent) await store.mutate(runId, (current) => current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current);
-  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : `batch ${taken.round}`, note: "" }]);
+  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : run.mode === "swarm" ? "all results returned" : `batch ${taken.round}`, note: "" }]);
 }
 async function notReached(runId, agentId, dispatchedAt, missed) {
   const run = store.get(runId);
@@ -10993,8 +11290,19 @@ async function finishPlanner(terminalId) {
 }
 async function trySummarize(leadId) {
   const newest = store.leadRun(leadId, false);
-  const batch = newest ? batchToSummarize(newest) : void 0;
-  if (!newest || !batch) return true;
+  if (!newest) return true;
+  if (newest.mode === "swarm") {
+    if (newest.handoffs.some((handoff2) => handoff2.kind === "summary")) return true;
+    const returned = newest.handoffs.filter((handoff2) => handoff2.kind === "return").at(-1);
+    if (!returned) return true;
+    const turn2 = await turnEnded(leadId, Date.parse(returned.at));
+    const summary2 = turn2.ended === true ? turn2.text : turn2.ended === null && orca().isIdle(leadId) ? await lastMessage(leadId) : null;
+    if (!summary2) return false;
+    await asActor("lead", () => store.mutate(newest.id, (current) => summarizeSwarm(current, summary2, now())));
+    return true;
+  }
+  const batch = batchToSummarize(newest);
+  if (!batch) return true;
   const collected = newest.events.filter((event) => event.component === "reports" && event.action === "collect").at(-1)?.at;
   const turn = await turnEnded(leadId, collected ? Date.parse(collected) : Date.parse(batch.at));
   const summary = turn.ended === true ? turn.text : turn.ended === null && orca().isIdle(leadId) ? await lastMessage(leadId) : null;
@@ -11018,7 +11326,7 @@ function startSweep() {
 }
 async function withLeadMail(leadId, result, lang) {
   const run = store.leadRun(leadId, false);
-  if (!run || run.mode !== "team") return result;
+  if (!run || run.mode !== "team" && run.mode !== "swarm") return result;
   const mail = leadInbox(run);
   const plans = pendingPlans(run);
   if (!mail.length && !plans.length) return result;
@@ -11065,12 +11373,12 @@ function contextEvent(agentId, spec, continued, note = "") {
 }
 function leadTeamRun(leadId) {
   const run = store.leadRun(leadId, false);
-  return run?.mode === "team" ? run : void 0;
+  return run && (run.mode === "team" || run.mode === "swarm") ? run : void 0;
 }
 async function memberTeamRun(agentId) {
   const found = store.memberRun(agentId);
   const seen = found ? memberOf(found, agentId) : void 0;
-  if (!found || !seen || found.mode !== "team") return null;
+  if (!found || !seen || found.mode !== "team" && found.mode !== "swarm") return null;
   const run = seen.state === "done" && !seen.retired ? await store.mutate(found.id, (current) => touchMember(current, agentId, now())) : found;
   return { run, member: memberOf(run, agentId) };
 }
@@ -11093,21 +11401,24 @@ function buildTools(lang) {
   const P = promptsFor(lang);
   const L = LEAD_TOOLS;
   const leadMail = (leadId, result) => withLeadMail(leadId, result, lang);
-  const modeName = (mode) => inLanguage(lang, mode, { auto: "自动", team: "团队", delegation: "委派", none: "无" }[mode], { auto: "自動", team: "團隊", delegation: "委派", none: "無" }[mode]);
+  const modeName = (mode) => inLanguage(lang, mode, { auto: "自动", team: "团队", delegation: "委派", swarm: "蜂群", none: "无" }[mode], { auto: "自動", team: "團隊", delegation: "委派", swarm: "蜂群", none: "無" }[mode]);
   const MODE_HINT = inLanguage(lang, {
-    auto: `Pick per request: team mode (intake with the user, ${L.brief}, confirmation, ${L.kickoff}) or delegation mode (${L.delegate}). The first run you start fixes the session to that mode.`,
+    auto: `Pick per request: team mode (intake with the user, ${L.brief}, confirmation, ${L.kickoff}), delegation mode (${L.delegate}) or swarm mode (agree a goal with the user, ${L.brief}, confirm, then ${L.kickoff} with one entry member). The first run you start fixes the session to that mode.`,
     team: `Team mode: agree a brief and a task plan with the user first (${L.brief}), then ${L.kickoff}. ${L.delegate} is refused.`,
     delegation: `Delegation mode: split the request and run ${L.delegate}. ${L.kickoff} is refused.`,
+    swarm: `Swarm mode: agree a goal and success criteria with the user first (${L.brief}), then ${L.kickoff} naming one entry member (entryRole). From then on members hand work to each other and report back to you; ${L.delegate} is refused.`,
     none: `No collaboration: do the work yourself and start no members. ${L.delegate} and ${L.kickoff} are refused.`
   }, {
-    auto: `按需求选择：团队模式（先与用户对接需求，${L.brief}，用户确认后 ${L.kickoff}）或委派模式（${L.delegate}）。第一次启动运行后，本会话就固定为那个模式。`,
+    auto: `按需求选择：团队模式（先与用户对接需求，${L.brief}，用户确认后 ${L.kickoff}）、委派模式（${L.delegate}）或蜂群模式（先与用户对接目标，${L.brief}，确认后 ${L.kickoff} 指定一个入口成员）。第一次启动运行后，本会话就固定为那个模式。`,
     team: `团队模式：先和用户确定需求简报与任务计划（${L.brief}），再 ${L.kickoff}。${L.delegate} 会被拒绝。`,
     delegation: `委派模式：拆分需求后运行 ${L.delegate}。${L.kickoff} 会被拒绝。`,
+    swarm: `蜂群模式：先和用户商定目标与成功标准（${L.brief}），确认后运行 ${L.kickoff} 并指定一个入口成员（entryRole），之后成员之间自主交接，汇总后交回给你。${L.delegate} 会被拒绝。`,
     none: `无协作：你自己完成工作，不启动任何成员。${L.delegate} 和 ${L.kickoff} 会被拒绝。`
   }, {
-    auto: `按需求選擇：團隊模式（先與使用者釐清需求，${L.brief}，使用者確認後 ${L.kickoff}）或委派模式（${L.delegate}）。第一次啟動執行後，本工作階段就固定為那個模式。`,
+    auto: `按需求選擇：團隊模式（先與使用者釐清需求，${L.brief}，使用者確認後 ${L.kickoff}）、委派模式（${L.delegate}）或蜂群模式（先與使用者釐清目標，${L.brief}，確認後 ${L.kickoff} 指定一個入口成員）。第一次啟動執行後，本工作階段就固定為那個模式。`,
     team: `團隊模式：先和使用者確定需求簡報與任務計畫（${L.brief}），再 ${L.kickoff}。${L.delegate} 會被拒絕。`,
     delegation: `委派模式：拆分需求後執行 ${L.delegate}。${L.kickoff} 會被拒絕。`,
+    swarm: `蜂群模式：先和使用者議定目標與成功標準（${L.brief}），確認後執行 ${L.kickoff} 並指定一個入口成員（entryRole），之後成員之間自主交接，彙整後交回給你。${L.delegate} 會被拒絕。`,
     none: `無協作：你自己完成工作，不啟動任何成員。${L.delegate} 和 ${L.kickoff} 會被拒絕。`
   });
   const refusal = (ctx) => {
@@ -11413,9 +11724,9 @@ ${task}` : task), lang);
     name: L.brief,
     title: tr("Record the brief", "记录需求简报", "記錄需求簡報"),
     description: tr(
-      `Team mode (${MODE_SPECS.team.pattern}), end of intake: record the brief and the task plan you are about to show the user. Show them in full and end your turn; once the user confirms in their reply, run ${L.kickoff}. Call it again to replace them after a correction.`,
-      `团队模式（${MODE_SPECS.team.pattern}），需求对接的最后一步：记录你要展示给用户的需求简报和任务计划。完整展示后结束本轮；用户回复确认后再运行 ${L.kickoff}。用户修改后再次调用以替换。`,
-      `團隊模式（${MODE_SPECS.team.pattern}），需求釐清的最後一步：記錄你要展示給使用者的需求簡報和任務計畫。完整展示後結束本輪；使用者回覆確認後再執行 ${L.kickoff}。使用者修改後再次呼叫以替換。`
+      `Team mode (${MODE_SPECS.team.pattern}), end of intake: record the brief and the task plan you are about to show the user. Show them in full and end your turn; once the user confirms in their reply, run ${L.kickoff}. Call it again to replace them after a correction. When the team auto-approves briefs, recording it starts the team at once, without asking the user.`,
+      `团队模式（${MODE_SPECS.team.pattern}），需求对接的最后一步：记录你要展示给用户的需求简报和任务计划。完整展示后结束本轮；用户回复确认后再运行 ${L.kickoff}。用户修改后再次调用以替换。团队开启了自动审批时，记录后立即启动团队，不再请用户确认。`,
+      `團隊模式（${MODE_SPECS.team.pattern}），需求釐清的最後一步：記錄你要呈現給使用者的需求簡報和任務計畫。完整呈現後結束本輪；使用者回覆確認後再執行 ${L.kickoff}。使用者修改後再次呼叫以替換。團隊開啟了自動核准時，記錄後立即啟動團隊，不再請使用者確認。`
     ),
     input: object({
       brief: BriefInput,
@@ -11427,7 +11738,7 @@ ${task}` : task), lang);
     }),
     async execute({ brief, tasks, roles, rounds, planApproval, reason }, { agent }) {
       const ctx = await leadContext(agent);
-      if (!allowsMode(ctx.effective, "team")) return fail(refusal(ctx));
+      if (!allowsMode(ctx.effective, "team") && !allowsMode(ctx.effective, "swarm")) return fail(refusal(ctx));
       const plan = (tasks ?? []).map((task) => ({ title: task.title, detail: task.detail, role: task.role?.trim() || null, after: (task.after ?? []).map(String), files: task.files }));
       const asks = [...(tasks ?? []).filter((task) => task.role?.trim()).map((task) => ({ role: task.role, candidate: task.candidate })), ...(roles ?? []).map((role) => ({ role }))];
       const resolved = jobRoles(ctx, asks);
@@ -11441,89 +11752,166 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
       const chat = await chatSnapshot(agent.id);
       const recorded = { title: brief.title.trim(), goal: brief.goal.trim(), requirements: brief.requirements, acceptance: brief.acceptance, constraints: brief.constraints, outOfScope: brief.outOfScope };
       const pending = { brief: recorded, roles: specs.map((spec) => spec.name), rounds: rounds ?? DEFAULT_TEAM_ROUNDS, reason: reason?.trim() ?? "", tasks: plan, planApproval: planApproval === true, seq: 0, at: now(), transcript: tail, ...chat ? { chat } : {} };
+      const auto = ctx.team.autoApprove === true;
+      if (auto) pending.confirmedBy = "auto";
       if (resolved.formed.length) await store.setSessionRoles(agent.id, resolved.ctx.sessionRoles);
       await store.setPendingBrief(agent.id, pending);
-      return ok([
-        tr("Brief recorded. Show it to the user as below, with the task plan and the roles taking part, ask them to confirm or correct it, and end your turn. Don't start members yet.", "需求简报已记录。请把下面的简报、任务计划和参与角色展示给用户，请对方确认或修改，然后结束本轮。先不要启动成员。", "需求簡報已記錄。請把下面的簡報、任務計畫和參與角色展示給使用者，請對方確認或修改，然後結束本輪。先不要啟動成員。"),
-        "",
+      const shown2 = [
         briefText({ ...recorded, userConfirmation: "" }, lang),
         "",
         tr("Task plan:", "任务计划：", "任務計畫："),
         ...plan.length ? planText(plan) : pending.roles.map((role, index) => tr(`${index + 1}. ${role}: its part of the brief (${role})`, `${index + 1}. ${role}：简报中属于它的部分（${role}）`, `${index + 1}. ${role}：簡報中屬於它的部分（${role}）`)),
         "",
-        tr(`Roles: ${pending.roles.join(", ")} · rounds: ${pending.rounds}${pending.planApproval ? " · plans need your approval" : ""}`, `角色：${pending.roles.join(", ")} · 轮数：${pending.rounds}${pending.planApproval ? " · 计划需要你审批" : ""}`, `角色：${pending.roles.join(", ")} · 輪數：${pending.rounds}${pending.planApproval ? " · 計畫需要你審核" : ""}`),
+        tr(`Roles: ${pending.roles.join(", ")} · rounds: ${pending.rounds}${pending.planApproval ? " · plans need your approval" : ""}`, `角色：${pending.roles.join(", ")} · 轮数：${pending.rounds}${pending.planApproval ? " · 计划需要你审批" : ""}`, `角色：${pending.roles.join(", ")} · 輪數：${pending.rounds}${pending.planApproval ? " · 計畫需要你審核" : ""}`)
+      ];
+      if (auto) {
+        const swarm = ctx.effective === "swarm";
+        const started = swarm ? await startSwarm(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "", void 0, void 0) : await startTeam(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "");
+        if (started.isError) {
+          return fail([
+            tr(`Brief recorded. The team auto-approves briefs, but it could not start yet: ${started.text}`, `需求简报已记录。团队开启了自动审批，但暂时无法启动：${started.text}`, `需求簡報已記錄。團隊開啟了自動核准，但暫時無法啟動：${started.text}`),
+            tr(`Run ${L.kickoff} (no userConfirmation needed) once that is resolved.`, `问题解决后运行 ${L.kickoff}（不需要 userConfirmation）。`, `問題解決後執行 ${L.kickoff}（不需要 userConfirmation）。`)
+          ].join("\n"));
+        }
+        return ok([
+          tr("Brief recorded and auto-approved: this team starts without asking the user. Show the user the brief and task plan below for their information; don't ask them to confirm.", "需求简报已记录并自动审批：本团队无需用户确认即开工。请把下面的简报和任务计划告知用户，不要请对方确认。", "需求簡報已記錄並自動核准：本團隊無需使用者確認即開工。請把下面的簡報和任務計畫告知使用者，不要請對方確認。"),
+          "",
+          ...shown2,
+          "",
+          started.text ?? ""
+        ].join("\n"), started.structuredContent);
+      }
+      return ok([
+        tr("Brief recorded. Show it to the user as below, with the task plan and the roles taking part, ask them to confirm or correct it, and end your turn. Don't start members yet.", "需求简报已记录。请把下面的简报、任务计划和参与角色展示给用户，请对方确认或修改，然后结束本轮。先不要启动成员。", "需求簡報已記錄。請把下面的簡報、任務計畫和參與角色呈現給使用者，請對方確認或修改，然後結束本輪。先不要啟動成員。"),
+        "",
+        ...shown2,
         "",
         tr(`When they confirm, run ${L.kickoff} with their confirming words. When they correct it, run ${L.brief} again.`, `用户确认后，用其确认原话运行 ${L.kickoff}；用户修改后，再次运行 ${L.brief}。`, `使用者確認後，用其確認原話執行 ${L.kickoff}；使用者修改後，再次執行 ${L.brief}。`)
       ].join("\n"));
     }
   });
+  async function startTeam(ctx, leadId, pending, userConfirmation) {
+    const tasks = pending.tasks ?? [];
+    const specs = teamSpecs(ctx, pending.roles, tasks);
+    if (typeof specs === "string") return fail(`${specs} ${tr(`Record the brief again with ${L.brief}.`, `请用 ${L.brief} 重新记录简报。`, `請用 ${L.brief} 重新記錄簡報。`)}`);
+    const blocked = await closeActive(leadId, lang);
+    if (blocked) return fail(blocked);
+    await lockIfAuto(ctx, leadId, "team");
+    const autoApproved = pending.confirmedBy === "auto";
+    const full = { ...pending.brief, userConfirmation: autoApproved ? "" : userConfirmation.trim(), ...autoApproved ? { autoApproved: true } : {} };
+    let run = await store.create(createRun({ id: store.newId(), leadAgentId: leadId, workspaceId: ctx.workspaceId, mode: "team", title: full.title, reason: pending.reason, rounds: pending.rounds, brief: full, planApproval: pending.planApproval, language: lang, now: now() }));
+    await store.setPendingBrief(leadId, null);
+    const plan = tasks.length ? tasks : specs.map((spec) => ({
+      title: tr(`${spec.name}: its part of the brief`, `${spec.name}：简报中属于它的部分`, `${spec.name}：簡報中屬於它的部分`),
+      detail: tr(`Do the part of the brief that falls to the ${spec.name} role. Split it into further tasks (${MEMBER_TOOLS.task}, action "add") when it is large.`, `完成简报中属于 ${spec.name} 角色的部分。工作量大时拆成更多任务（${MEMBER_TOOLS.task}，action "add"）。`, `完成簡報中屬於 ${spec.name} 角色的部分。工作量大時拆成更多工（${MEMBER_TOOLS.task}，action "add"）。`),
+      role: spec.name
+    }));
+    const locks = specs.map((spec) => `${run.id}:${key(spec.name)}`);
+    for (const lock of locks) staffing.add(lock);
+    const lines = [];
+    try {
+      run = await store.mutate(run.id, (current) => addTasks(addPost(current, { author: "lead", agentId: leadId, kind: "brief", text: briefText(full, lang), to: [], files: [] }, now()).run, plan, "lead", now()).run);
+      const roster = rosterOf(ctx, run, specs);
+      for (const spec of specs) {
+        try {
+          const started = await dispatch(ctx, leadId, spec, P.teamKickoffPrompt(run, full, roster, spec, headerFor(spec, lang)), lang);
+          run = await store.mutate(run.id, (current) => upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()));
+          lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员", "沿用已有成員") : tr("started", "已启动", "已啟動")}`);
+          if (started.note) lines.push(`  ${started.note}`);
+          const attached = started.continued ? null : await attachWorker(ctx, leadId, started, spec, lang);
+          if (attached) lines.push(`  ${attached}`);
+        } catch (error2) {
+          lines.push(`- ${spec.name}: ${tr("not started", "未启动", "未啟動")}: ${error2 instanceof Error ? error2.message : String(error2)}`);
+          staffFailures.set(`${run.id}:${key(spec.name)}`, { role: spec.name, message: error2 instanceof Error ? error2.message : String(error2) });
+        }
+      }
+    } finally {
+      for (const lock of locks) staffing.delete(lock);
+    }
+    return ok([
+      tr(`Team run ${run.id} "${run.title}" started, ${run.rounds} round${run.rounds === 1 ? "" : "s"}${run.planApproval ? ", plans need your approval" : ""}. The brief is post #1 on the board.`, `团队运行 ${run.id}「${run.title}」已启动，共 ${run.rounds} 轮${run.planApproval ? "，计划需要你审批" : ""}。简报是黑板上的第 1 条帖子。`, `團隊執行 ${run.id}「${run.title}」已啟動，共 ${run.rounds} 輪${run.planApproval ? "，計畫需要你審核" : ""}。簡報是黑板上的第 1 條貼文。`),
+      ...lines,
+      "",
+      taskBoardText(run, lang, leadReadsOne),
+      "",
+      tr("End your turn now. The plugin hands open tasks to idle members, starts members for roles with work, runs the review round by itself, and messages you when a plan waits for you, a member writes to you or needs the user, and when the run has finished.", "现在结束你的回合。插件会把待办任务派给空闲成员、为有任务但没有成员的角色启动成员、自动进行互评轮；有计划等你审批、有成员给你发消息或需要用户处理、运行结束时，插件会给你发消息。", "現在結束你的回合。外掛會把待辦任務派給空閒成員、為有任務但沒有成員的角色啟動成員、自動進行互評輪；有計畫等你審核、有成員給你發訊息或需要使用者處理、執行結束時，外掛會給你發訊息。")
+    ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
+  }
+  async function startSwarm(ctx, leadId, pending, userConfirmation, entryRole, entryContext) {
+    const roleName = entryRole?.trim() || (pending.roles[0] ?? "");
+    if (!roleName) return fail(tr(`Name the entry member: the role or candidate that gets the goal first (entryRole).`, `请用 entryRole 指定入口成员：第一个接到目标的角色或候选成员。`, `請用 entryRole 指定入口成員：第一個接到目標的角色或候選成員。`));
+    const spec = roleSpec(ctx, roleName);
+    if (!spec) return fail(unknownRole(ctx, roleName));
+    const blocked = await closeActive(leadId, lang);
+    if (blocked) return fail(blocked);
+    await lockIfAuto(ctx, leadId, "swarm");
+    const autoApproved = pending.confirmedBy === "auto";
+    const full = { ...pending.brief, userConfirmation: autoApproved ? "" : userConfirmation.trim(), ...autoApproved ? { autoApproved: true } : {} };
+    let run = await store.create(createRun({ id: store.newId(), leadAgentId: leadId, workspaceId: ctx.workspaceId, mode: "swarm", title: full.title, reason: pending.reason, rounds: 1, brief: full, planApproval: false, language: lang, now: now() }));
+    await store.setPendingBrief(leadId, null);
+    const P2 = promptsFor(lang);
+    const roster = [spec];
+    const goalContext = entryContext?.trim() || "";
+    const kickoffPrompt = P2.swarmKickoffPrompt(run, full, roster, spec, goalContext ? P2.roleHeader(spec) : "");
+    const lines = [];
+    const lock = `${run.id}:${key(spec.name)}`;
+    staffing.add(lock);
+    try {
+      const started = await dispatch(ctx, leadId, spec, kickoffPrompt, lang);
+      run = await store.mutate(run.id, (current) => {
+        const withMember = upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now());
+        const { run: withHandoff, handoff: handoff2 } = addHandoff(withMember, { at: now(), from: leadId, to: started.agentId, taskId: null, kind: "goal", context: excerpt(`${full.goal}${goalContext ? `
+
+${goalContext}` : ""}`, 2e3) }, now());
+        const delivered = markHandoffDelivered(withHandoff, handoff2.seq, now());
+        return addPost(delivered, { author: "lead", agentId: leadId, kind: "brief", text: briefText(full, lang), to: [], files: [] }, now()).run;
+      });
+      lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员", "沿用已有成員") : tr("started", "已启动", "已啟動")}`);
+      if (started.note) lines.push(`  ${started.note}`);
+    } catch (error2) {
+      lines.push(`- ${spec.name}: ${tr("not started", "未启动", "未啟動")}: ${error2 instanceof Error ? error2.message : String(error2)}`);
+      staffFailures.set(lock, { role: spec.name, message: error2 instanceof Error ? error2.message : String(error2) });
+    } finally {
+      staffing.delete(lock);
+    }
+    return ok([
+      tr(`Swarm run ${run.id} "${run.title}" started. The goal was handed to ${spec.name}.`, `蜂群运行 ${run.id}「${run.title}」已启动。目标已交给 ${spec.name}。`, `蜂群執行 ${run.id}「${run.title}」已啟動。目標已交給 ${spec.name}。`),
+      ...lines,
+      "",
+      tr("End your turn. The swarm runs on its own; the plugin messages you when a member reports back or needs attention.", "结束你的回合。蜂群会自主运行；有成员交回结果或需要关注时插件会给你发消息。", "結束你的回合。蜂群會自主執行；有成員交回結果或需要關注時外掛會給你發訊息。")
+    ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
+  }
   const kickoffTool = defineTool({
     name: L.kickoff,
-    title: tr("Start a team run", "启动团队运行", "啟動團隊執行"),
+    title: tr("Start a team or swarm run", "启动团队或蜂群运行", "啟動團隊或蜂群執行"),
     description: tr(
-      `Team mode (${MODE_SPECS.team.pattern}): start the team on the brief and task plan recorded with ${L.brief}, once the user has confirmed them. Posts the brief, fills the task board and starts the roles together. Returns at once; then end your turn: the plugin messages you when the run needs you.`,
-      `团队模式（${MODE_SPECS.team.pattern}）：用户确认后，按 ${L.brief} 记录的简报和任务计划启动团队。会发布简报、填好任务板并同时启动各角色。立即返回，之后结束你的回合：运行需要你时插件会给你发消息。`,
-      `團隊模式（${MODE_SPECS.team.pattern}）：使用者確認後，按 ${L.brief} 記錄的簡報和任務計畫啟動團隊。會發布簡報、填好任務看板並同時啟動各角色。立即回傳，之後結束你的回合：執行需要你時外掛會給你發訊息。`
+      `Team mode (${MODE_SPECS.team.pattern}) or swarm mode (${MODE_SPECS.swarm.pattern}): start the run on the brief recorded with ${L.brief}, once the user has confirmed them. For team mode, posts the brief, fills the task board and starts the roles. For swarm mode, posts the brief and starts the entry member with the goal. Returns at once; then end your turn: the plugin messages you when the run needs you. A team/swarm that auto-approves briefs starts when ${L.brief} records one; run this only when that start failed.`,
+      `团队模式（${MODE_SPECS.team.pattern}）或蜂群模式（${MODE_SPECS.swarm.pattern}）：用户确认后，按 ${L.brief} 记录的简报启动运行。团队模式下会发布简报、填好任务板并同时启动各角色；蜂群模式下会发布简报并以目标启动入口成员。立即返回，之后结束你的回合：运行需要你时插件会给你发消息。开启了自动审批时在 ${L.brief} 记录简报后直接启动，只有那次失败时才需要运行它。`,
+      `團隊模式（${MODE_SPECS.team.pattern}）或蜂群模式（${MODE_SPECS.swarm.pattern}）：使用者確認後，按 ${L.brief} 記錄的簡報啟動執行。團隊模式下會發布簡報、填好任務看板並同時啟動各角色；蜂群模式下會發布簡報並以目標啟動入口成員。立即回傳，之後結束你的回合：執行需要你時外掛會給你發訊息。開啟了自動核准時在 ${L.brief} 記錄簡報後直接啟動，只有那次失敗時才需要執行它。`
     ),
     input: object({
-      userConfirmation: string2().min(1).describe(tr("The user's words confirming the brief, quoted exactly from the message they sent after you showed it", "用户确认简报的原话，必须原样引用你展示简报之后用户发的消息", "使用者確認簡報的原話，必須原樣引用你展示簡報之後使用者發的訊息"))
+      userConfirmation: string2().optional().describe(tr("The user's words confirming the brief, quoted exactly from the message they sent after you showed it; not needed when the team auto-approves briefs", "用户确认简报的原话，必须原样引用你展示简报之后用户发的消息；开启自动审批时不需要", "使用者確認簡報的原話，必須原樣引用你展示簡報之後使用者發的訊息；開啟自動核准時不需要")),
+      entryRole: string2().optional().describe(tr("Swarm mode: the role or candidate that receives the goal first", "蜂群模式：第一个接到目标的角色或候选成员", "蜂群模式：第一個接到目標的角色或候選成員")),
+      entryContext: string2().optional().describe(tr("Swarm mode: opening context for the entry member (what to focus on, constraints)", "蜂群模式：给入口成员的开场说明（关注点、约束等）", "蜂群模式：給入口成員的開場說明（關注點、限制等）"))
     }),
-    async execute({ userConfirmation }, { agent }) {
+    async execute({ userConfirmation, entryRole, entryContext }, { agent }) {
       const ctx = await leadContext(agent);
-      if (!allowsMode(ctx.effective, "team")) return fail(refusal(ctx));
+      const isSwarm = allowsMode(ctx.effective, "swarm") && !allowsMode(ctx.effective, "team");
+      const isTeam = allowsMode(ctx.effective, "team");
+      if (!isTeam && !isSwarm && !allowsMode(ctx.effective, "swarm")) return fail(refusal(ctx));
+      if (!allowsMode(ctx.effective, "team") && !allowsMode(ctx.effective, "swarm")) return fail(refusal(ctx));
       const pending = store.pendingBrief(agent.id);
-      if (!pending) return fail(tr(`No brief is recorded. Finish intake: run ${L.brief} with the brief and task plan, show them to the user and end your turn; start the team after they confirm.`, `还没有记录需求简报。请先完成需求对接：用 ${L.brief} 记录简报和任务计划，展示给用户并结束本轮；用户确认后再启动团队。`, `還沒有記錄需求簡報。請先完成需求釐清：用 ${L.brief} 記錄簡報和任務計畫，展示給使用者並結束本輪；使用者確認後再啟動團隊。`));
-      if (!await userConfirmed(agent.id, pending, userConfirmation)) {
+      if (!pending) return fail(tr(`No brief is recorded. Finish intake: run ${L.brief} with the brief, show it to the user and end your turn; start after they confirm.`, `还没有记录需求简报。请先完成需求对接：用 ${L.brief} 记录简报，展示给用户并结束本轮；用户确认后再启动。`, `還沒有記錄需求簡報。請先完成需求釐清：用 ${L.brief} 記錄簡報，呈現給使用者並結束本輪；使用者確認後再啟動。`));
+      if (pending.confirmedBy !== "auto" && !(userConfirmation?.trim() && await userConfirmed(agent.id, pending, userConfirmation))) {
         return fail(tr(
-          `userConfirmation must quote the user's reply to the brief recorded with ${L.brief}: a message they sent after you showed it. It does not match one. Show the user the brief, end your turn, and call this tool once they confirm. A request, or anything said before the brief, cannot confirm it.`,
-          `userConfirmation 必须引用用户对 ${L.brief} 所记录简报的回复，也就是你展示简报之后用户发的消息，现在对不上。请把简报展示给用户并结束本轮，等用户确认后再调用。需求本身或简报之前说的话都不能算确认。`,
-          `userConfirmation 必須引用使用者對 ${L.brief} 所記錄簡報的回覆，也就是你展示簡報之後使用者發的訊息，現在對不上。請把簡報展示給使用者並結束本輪，等使用者確認後再呼叫。需求本身或簡報之前說的話都不能算確認。`
+          `userConfirmation must quote the user's reply to the brief recorded with ${L.brief}: a message they sent after you showed it. It does not match one. Show the user the brief, end your turn, and call this tool once they confirm.`,
+          `userConfirmation 必须引用用户对 ${L.brief} 所记录简报的回复，也就是你展示简报之后用户发的消息，现在对不上。请把简报展示给用户并结束本轮，等用户确认后再调用。`,
+          `userConfirmation 必須引用使用者對 ${L.brief} 所記錄簡報的回覆，也就是你展示簡報之後使用者發的訊息，現在對不上。請把簡報呈現給使用者並結束本輪，等使用者確認後再呼叫。`
         ));
       }
-      const tasks = pending.tasks ?? [];
-      const specs = teamSpecs(ctx, pending.roles, tasks);
-      if (typeof specs === "string") return fail(`${specs} ${tr(`Record the brief again with ${L.brief}.`, `请用 ${L.brief} 重新记录简报。`, `請用 ${L.brief} 重新記錄簡報。`)}`);
-      const blocked = await closeActive(agent.id, lang);
-      if (blocked) return fail(blocked);
-      await lockIfAuto(ctx, agent.id, "team");
-      const full = { ...pending.brief, userConfirmation: userConfirmation.trim() };
-      let run = await store.create(createRun({ id: store.newId(), leadAgentId: agent.id, workspaceId: ctx.workspaceId, mode: "team", title: full.title, reason: pending.reason, rounds: pending.rounds, brief: full, planApproval: pending.planApproval, language: lang, now: now() }));
-      await store.setPendingBrief(agent.id, null);
-      const plan = tasks.length ? tasks : specs.map((spec) => ({
-        title: tr(`${spec.name}: its part of the brief`, `${spec.name}：简报中属于它的部分`, `${spec.name}：簡報中屬於它的部分`),
-        detail: tr(`Do the part of the brief that falls to the ${spec.name} role. Split it into further tasks (${MEMBER_TOOLS.task}, action "add") when it is large.`, `完成简报中属于 ${spec.name} 角色的部分。工作量大时拆成更多任务（${MEMBER_TOOLS.task}，action "add"）。`, `完成簡報中屬於 ${spec.name} 角色的部分。工作量大時拆成更多工（${MEMBER_TOOLS.task}，action "add"）。`),
-        role: spec.name
-      }));
-      const locks = specs.map((spec) => `${run.id}:${key(spec.name)}`);
-      for (const lock of locks) staffing.add(lock);
-      const lines = [];
-      try {
-        run = await store.mutate(run.id, (current) => addTasks(addPost(current, { author: "lead", agentId: agent.id, kind: "brief", text: briefText(full, lang), to: [], files: [] }, now()).run, plan, "lead", now()).run);
-        const roster = rosterOf(ctx, run, specs);
-        for (const spec of specs) {
-          try {
-            const started = await dispatch(ctx, agent.id, spec, P.teamKickoffPrompt(run, full, roster, spec, headerFor(spec, lang)), lang);
-            run = await store.mutate(run.id, (current) => upsertMember(current, { role: spec.name, agentId: started.agentId, title: started.title, task: "" }, now()));
-            lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员", "沿用已有成員") : tr("started", "已启动", "已啟動")}`);
-            if (started.note) lines.push(`  ${started.note}`);
-            const attached = started.continued ? null : await attachWorker(ctx, agent.id, started, spec, lang);
-            if (attached) lines.push(`  ${attached}`);
-          } catch (error2) {
-            lines.push(`- ${spec.name}: ${tr("not started", "未启动", "未啟動")}: ${error2 instanceof Error ? error2.message : String(error2)}`);
-            staffFailures.set(`${run.id}:${key(spec.name)}`, { role: spec.name, message: error2 instanceof Error ? error2.message : String(error2) });
-          }
-        }
-      } finally {
-        for (const lock of locks) staffing.delete(lock);
-      }
-      return ok([
-        tr(`Team run ${run.id} "${run.title}" started, ${run.rounds} round${run.rounds === 1 ? "" : "s"}${run.planApproval ? ", plans need your approval" : ""}. The brief is post #1 on the board.`, `团队运行 ${run.id}「${run.title}」已启动，共 ${run.rounds} 轮${run.planApproval ? "，计划需要你审批" : ""}。简报是黑板上的第 1 条帖子。`, `團隊執行 ${run.id}「${run.title}」已啟動，共 ${run.rounds} 輪${run.planApproval ? "，計畫需要你審核" : ""}。簡報是黑板上的第 1 條貼文。`),
-        ...lines,
-        "",
-        taskBoardText(run, lang, leadReadsOne),
-        "",
-        tr("End your turn now. The plugin hands open tasks to idle members, starts members for roles with work, runs the review round by itself, and messages you when a plan waits for you, a member writes to you or needs the user, and when the run has finished.", "现在结束你的回合。插件会把待办任务派给空闲成员、为有任务但没有成员的角色启动成员、自动进行互评轮；有计划等你审批、有成员给你发消息或需要用户处理、运行结束时，插件会给你发消息。", "現在結束你的回合。外掛會把待辦任務派給空閒成員、為有任務但沒有成員的角色啟動成員、自動進行互評輪；有計畫等你審核、有成員給你發訊息或需要使用者處理、執行結束時，外掛會給你發訊息。")
-      ].join("\n"), { runId: run.id, members: run.members.map(({ role, agentId, title }) => ({ role, agentId, title })) });
+      const runAsSwarm = ctx.effective === "swarm" || ctx.effective === "auto" && !!entryRole;
+      if (runAsSwarm) return startSwarm(ctx, agent.id, pending, userConfirmation ?? "", entryRole, entryContext);
+      return startTeam(ctx, agent.id, pending, userConfirmation ?? "");
     }
   });
   const tasksTool = defineTool({
@@ -11681,7 +12069,7 @@ ${errors.map((error2) => `- ${error2}`).join("\n")}
       const spec = roleSpec(ctx, member.role);
       const header = spec ? headerFor(spec, run.language) : "";
       const MP = promptsFor(run.language);
-      if (run.mode === "team") {
+      if (run.mode === "team" || run.mode === "swarm") {
         let posted = 0;
         const withPost = await store.mutate(run.id, (current) => {
           const result = addPost({ ...current, status: "active" }, { author: "lead", agentId: agent.id, kind: "note", text: message, to: [member.title], files: [] }, now());
@@ -11731,7 +12119,7 @@ ${message}` : message)).catch(() => false);
       const stalled = promptsFor(lang).stalledLine(run);
       const unstaffed = !final && run.mode === "team" && !workingMembers(run).length ? staffFailuresOf(run.id).filter((failure2) => staffableRoles(ctx, run).some((role) => key(role) === key(failure2.role))) : [];
       const head = final ? run.mode === "team" ? tr("The team run has finished. Check the done tasks against the brief's acceptance criteria, send back what misses them, and report to the user.", "团队运行已结束。请对照简报的验收标准检查已完成的任务，把不达标的打回，然后向用户汇报。", "團隊執行已結束。請對照簡報的驗收標準檢查已完成的任務，把不達標的退回，然後向使用者回報。") + (stalled ? `
-${stalled}` : "") : tr("Every member has finished.", "所有成员都已完成。", "所有成員都已完成。") : pendingPlans(run).length ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `有计划等你审批：用 ${L.tasks} 审批，然后结束你的回合。`, `有計畫等你審核：用 ${L.tasks} 審核，然後結束你的回合。`) : run.members.some((member) => member.state === "attention") ? tr(`A member needs the user (a permission prompt or an error): tell the user which one. ${endTurn}`, `有成员需要用户处理（权限请求或出错）：告诉用户是哪一个。${endTurn}`, `有成員需要使用者處理（權限請求或發生錯誤）：告訴使用者是哪一個。${endTurn}`) : unstaffed.length ? tr(
+${stalled}` : "") : run.mode === "swarm" ? tr("Every member has reported back. Check the success criteria, then report to the user; your reply is recorded as the swarm's summary.", "所有成员都已交回结果。请对照成功标准检查，然后向用户汇报；你的回复会记录为这次蜂群运行的总结。", "所有成員都已交回結果。請對照成功標準檢查，然後向使用者回報；你的回覆會記錄為這次蜂群執行的總結。") : tr("Every member has finished.", "所有成员都已完成。", "所有成員都已完成。") : pendingPlans(run).length ? tr(`Plans wait for your approval: review them with ${L.tasks}, then end your turn.`, `有计划等你审批：用 ${L.tasks} 审批，然后结束你的回合。`, `有計畫等你審核：用 ${L.tasks} 審核，然後結束你的回合。`) : run.members.some((member) => member.state === "attention") ? tr(`A member needs the user (a permission prompt or an error): tell the user which one. ${endTurn}`, `有成员需要用户处理（权限请求或出错）：告诉用户是哪一个。${endTurn}`, `有成員需要使用者處理（權限請求或發生錯誤）：告訴使用者是哪一個。${endTurn}`) : unstaffed.length ? tr(
         `No member is working: the plugin could not start a member for ${unstaffed.map((failure2) => `${failure2.role} (${failure2.message})`).join("; ")}. It tries again every 30 seconds. Remove the cause, or give the tasks to another role (${L.tasks}), and tell the user if it needs them.`,
         `没有成员在工作：插件无法为 ${unstaffed.map((failure2) => `${failure2.role}（${failure2.message}）`).join("；")} 启动成员，每 30 秒会重试一次。请排除原因，或把任务交给别的角色（${L.tasks}）；需要用户处理时告诉用户。`,
         `沒有成員在工作：外掛無法為 ${unstaffed.map((failure2) => `${failure2.role}（${failure2.message}）`).join("；")} 啟動成員，每 30 秒會重試一次。請排除原因，或把任務交給別的角色（${L.tasks}）；需要使用者處理時告訴使用者。`
@@ -11782,7 +12170,7 @@ ${page.text}`));
       const working = workingMembers(run);
       if (working.length) return fail(tr(`${working.map((member) => member.title).join(", ")} still work: end your turn until they report (the plugin tells you).`, `${working.map((member) => member.title).join(", ")} 还在工作：先结束你的回合，等它们汇报（插件会通知你）。`, `${working.map((member) => member.title).join(", ")} 還在工作：先結束你的回合，等它們回報（外掛會通知你）。`));
       await store.mutate(run.id, (current) => {
-        const noted = note?.trim() && current.mode === "team" ? addPost(current, { author: "lead", agentId: agent.id, kind: "note", text: note.trim(), to: [], files: [] }, now()).run : current;
+        const noted = note?.trim() && (current.mode === "team" || current.mode === "swarm") ? addPost(current, { author: "lead", agentId: agent.id, kind: "note", text: note.trim(), to: [], files: [] }, now()).run : current;
         return { ...noted, status: "closed", claims: [], updatedAt: now() };
       });
       let archived = 0;
@@ -12048,9 +12436,9 @@ ${tr("Claimed paths", "已认领的路径", "已認領的路徑")}: ${run.claims
     name: MEMBER_TOOLS.report,
     title: tr("Report your result", "汇报结果", "回報結果"),
     description: tr(
-      'Hand your result to the lead: what you changed (files), how you checked it, and anything left or blocked. In a delegation run it finishes your task at once; in a team run it posts "done" with it. End your turn after it.',
-      '把结果交给协调器：改了哪些文件、怎么验证的、还有什么没完成或受阻。委派运行中会立即完成你的任务；团队运行中会以 "done" 帖子发出。之后结束本轮。',
-      '把結果交給協調者：改了哪些檔案、怎麼驗證的、還有什麼沒完成或受阻。委派執行中會立即完成你的任務；團隊執行中會以 "done" 貼文發出。之後結束本輪。'
+      'Hand your result to the lead: what you changed (files), how you checked it, and anything left or blocked. In a delegation run it finishes your task at once; in a team run it posts "done" with it; in a swarm run it passes your result back to the lead. End your turn after it.',
+      '把结果交给协调器：改了哪些文件、怎么验证的、还有什么没完成或受阻。委派运行中会立即完成你的任务；团队运行中会以 "done" 帖子发出；蜂群运行中会把结果交回协调器。之后结束本轮。',
+      '把結果交給協調者：改了哪些檔案、怎麼驗證的、還有什麼沒完成或受阻。委派執行中會立即完成你的任務；團隊執行中會以 "done" 貼文發出；蜂群執行中會把結果交回協調者。之後結束本輪。'
     ),
     input: object({ result: string2().min(1).describe(tr("Your report, at most 300 words", "你的汇报，不超过 500 字", "你的回報，不超過 500 字")) }),
     async execute({ result }, { agent }) {
@@ -12062,6 +12450,18 @@ ${tr("Claimed paths", "已认领的路径", "已認領的路徑")}: ${run.claims
         await store.mutate(run.id, (current) => addPost(touchMember(current, agent.id, now()), { author: member.role, agentId: agent.id, kind: "done", text: result, to: [], files: [] }, now()).run);
         await advance(run.id);
         return withMail(run.id, agent.id, ok(tr("Posted as done. End your turn unless a task is ready for you.", "已作为 done 帖子发出。如果没有可领取的任务，请结束本轮。", "已作為 done 貼文發出。如果沒有可認領的任務，請結束本輪。")));
+      }
+      if (run.mode === "swarm") {
+        if (member.state === "working" || member.state === "attention") {
+          await store.mutate(run.id, (current) => {
+            const withReturn = returnToLead(touchMember(current, agent.id, now()), agent.id, result, now());
+            return finishMember(withReturn, agent.id, "completed", result, now());
+          });
+          await advance(run.id);
+        } else {
+          await store.mutate(run.id, (current) => amendReport(current, agent.id, result), { trace: false });
+        }
+        return withMail(run.id, agent.id, ok(tr("Your result was handed back to the lead. End your turn now.", "你的结果已交回协调器。请现在结束本轮。", "你的結果已交回協調者。請現在結束本輪。")));
       }
       if (member.state === "working" || member.state === "attention") {
         await store.mutate(run.id, (current) => finishMember(current, agent.id, "completed", result, now()));
@@ -12081,9 +12481,56 @@ ${tr("Claimed paths", "已认领的路径", "已認領的路徑")}: ${run.claims
     ...tool,
     execute: (input, context) => asActor(actorOf(context.agent.id), () => Promise.resolve(tool.execute(input, context)))
   });
+  const handoffTool = defineTool({
+    name: MEMBER_TOOLS.handoff,
+    title: tr("Hand off work to another member", "把工作交接给另一个成员", "把工作交接給另一個成員"),
+    description: tr(
+      "Swarm mode: pass your current work to another member, with the context of what you have done and what is left. The receiver is started (or woken if idle) with your note. Use this when a part of the work is better done by a different role.",
+      "蜂群模式：把当前工作传给另一个成员，并附上你的进展和还剩什么。接手方会带着你的说明被启动（或唤醒）。当一部分工作更适合由另一个角色来做时使用。",
+      "蜂群模式：把目前的工作傳給另一個成員，並附上你的進展和還剩什麼。接手方會帶著你的說明被啟動（或喚醒）。當一部分工作更適合由另一個角色來做時使用。"
+    ),
+    input: object({
+      to: string2().min(1).describe(tr("The role or title of the member that should receive the work", "接手工作的成员的角色或标题", "接手工作的成員的角色或標題")),
+      context: string2().min(1).describe(tr("What you did, what is left, and what the receiver should focus on (at most 2000 characters)", "你做了什么、还剩什么、接手方应关注什么（最多 2000 字）", "你做了什麼、還剩什麼、接手方應關注什麼（最多 2000 字）")),
+      taskId: string2().optional().describe(tr("The task being handed over, such as T3", "要交接的任务编号，例如 T3", "要交接的任務編號，例如 T3"))
+    }),
+    async execute({ to, context, taskId }, { agent }) {
+      await store.load();
+      const run = store.memberRun(agent.id);
+      const member = run ? memberOf(run, agent.id) : void 0;
+      if (!run || !member) return fail(notInTeam);
+      if (run.mode !== "swarm") return fail(tr("agent-team handoff is only available in a swarm run.", "agent-team handoff 只在蜂群运行中可用。", "agent-team handoff 只在蜂群執行中可用。"));
+      const ctx = await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId }).catch(() => null);
+      const targetMember = run.members.find((entry) => !entry.retired && (key(entry.role) === key(to) || key(entry.title) === key(to)));
+      const spec = ctx ? roleSpec(ctx, to) : null;
+      if (!spec && !targetMember) return fail(tr(`No role or member "${to}" in this swarm. Members: ${run.members.filter((entry) => !entry.retired).map((entry) => memberName(entry)).join(", ")}.`, `蜂群中没有角色或成员「${to}」。成员：${run.members.filter((entry) => !entry.retired).map((entry) => memberName(entry, true)).join("、")}。`, `蜂群中沒有角色或成員「${to}」。成員：${run.members.filter((entry) => !entry.retired).map((entry) => memberName(entry, true)).join("、")}。`));
+      const ctx2 = ctx ?? await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
+      const task = taskId ? taskOf(run, taskId) : null;
+      const P2 = promptsFor(run.language);
+      const handoffMsg = P2.handoffPrompt(run, member.title, task?.title ?? null, context);
+      let delivered = false;
+      let receiver = targetMember ? { agentId: targetMember.agentId, role: targetMember.role, title: targetMember.title } : null;
+      if (targetMember) {
+        delivered = await sendWhenIdle(targetMember.agentId, handoffMsg).catch(() => false);
+      } else if (spec) {
+        const dispatched = await dispatch(ctx2, run.leadAgentId, spec, handoffMsg, run.language).catch(() => null);
+        if (dispatched) {
+          receiver = { agentId: dispatched.agentId, role: spec.name, title: dispatched.title };
+          delivered = true;
+        }
+      }
+      await store.mutate(run.id, (current) => {
+        const withMember = receiver && !memberOf(current, receiver.agentId) ? upsertMember(current, { role: receiver.role, agentId: receiver.agentId, title: receiver.title, task: "" }, now()) : current;
+        const { run: withHandoff, handoff: handoff2 } = addHandoff(withMember, { at: now(), from: agent.id, to: receiver?.agentId ?? spec.name, taskId: taskId ?? null, kind: "pass", context: excerpt(context, 2e3) }, now());
+        return delivered ? markHandoffDelivered(withHandoff, handoff2.seq, now()) : withHandoff;
+      });
+      await advance(run.id);
+      return withMail(run.id, agent.id, ok(delivered ? tr(`Handed off to ${to}. End your turn now.`, `已交给 ${to}。请现在结束你的回合。`, `已交給 ${to}。請現在結束你的回合。`) : tr(`Handoff recorded for ${to}; the plugin will deliver it once they are free. End your turn now.`, `已记录给 ${to} 的交接；插件会在对方空闲时送达。请现在结束你的回合。`, `已記錄給 ${to} 的交接；外掛會在對方閒置時送達。請現在結束你的回合。`)));
+    }
+  });
   return {
     lead: [statusTool, roleTool, delegateTool, briefTool, kickoffTool, tasksTool, broadcastTool, sendTool, waitTool, boardTool, closeTool].map((tool) => as(tool, () => "lead")),
-    member: [readTool, taskTool, postTool, claimTool, reportTool].map((tool) => as(tool, (agentId) => agentId))
+    member: [readTool, taskTool, postTool, claimTool, handoffTool, reportTool].map((tool) => as(tool, (agentId) => agentId))
   };
 }
 var TOOLSETS = { en: buildTools("en"), zh: buildTools("zh"), "zh-Hant": buildTools("zh-Hant") };
@@ -12256,7 +12703,8 @@ function runView(run, memberOf2 = () => void 0) {
     postCount: run.posts.length,
     claims: run.claims.map((claim2) => ({ role: claim2.role, path: claim2.path || "." })),
     events: run.events.slice(-60),
-    batches: run.batches.map((batch) => ({ round: batch.round, title: excerpt(batch.title, 120), packets: batch.taskIds.length, warnings: batch.warnings.length, followUp: batch.followUp, summarized: batch.summaryAt !== null }))
+    batches: run.batches.map((batch) => ({ round: batch.round, title: excerpt(batch.title, 120), packets: batch.taskIds.length, warnings: batch.warnings.length, followUp: batch.followUp, summarized: batch.summaryAt !== null })),
+    handoffs: run.handoffs.map((handoff2) => ({ seq: handoff2.seq, at: handoff2.at, from: handoff2.from, to: handoff2.to, taskId: handoff2.taskId, kind: handoff2.kind, context: excerpt(handoff2.context, 300) }))
   };
 }
 function detailView(run, deps) {
@@ -12283,7 +12731,8 @@ function detailView(run, deps) {
     posts: run.posts.slice(-300).map((post) => ({ ...post, text: excerpt(post.text, 6e3) })),
     claims: run.claims.map((claim2) => ({ ...claim2, path: claim2.path || "." })),
     events: run.events,
-    batches: run.batches.map((batch) => ({ ...batch }))
+    batches: run.batches.map((batch) => ({ ...batch })),
+    handoffs: run.handoffs.map((handoff2) => ({ ...handoff2 }))
   };
 }
 function pendingView(lead) {
@@ -12296,7 +12745,7 @@ function pendingView(lead) {
     planApproval: pending.planApproval,
     tasks: (pending.tasks ?? []).map((task) => ({ title: task.title, detail: task.detail ?? "", role: task.role ?? null, after: (task.after ?? []).map(String), files: task.files ?? [] })),
     at: pending.at,
-    confirmed: pending.confirmedBy === "panel"
+    confirmed: !!pending.confirmedBy
   };
 }
 var sourceText2 = (lead) => lead.source.kind === "file" ? lead.source.file : lead.source.kind === "preset" ? "preset" : "inline";
@@ -13292,7 +13741,7 @@ async function activate(orca2) {
     const active = store2.activeRuns();
     const working = active.reduce((sum, run) => sum + run.members.filter((member) => member.state === "working").length, 0);
     const attention = active.some((run) => run.members.some((member) => member.state === "attention"));
-    const briefs = store2.leads().filter((lead) => lead.brief && !lead.endedAt).length;
+    const briefs = store2.leads().filter((lead) => lead.brief && !lead.brief.confirmedBy && !lead.endedAt).length;
     const lang = languageFromLocale(locale);
     const text2 = active.length ? inLanguage(lang, `Teams ${active.length} · ${working} working${briefs ? ` · ${briefs} to confirm` : ""}`, `团队 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待确认` : ""}`, `團隊 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待確認` : ""}`) : briefs ? inLanguage(lang, `Teams · ${briefs} to confirm`, `团队 · ${briefs} 待确认`, `團隊 · ${briefs} 待確認`) : inLanguage(lang, "Teams", "团队", "團隊");
     await orca2.host.call("statusBar.update", { id: "teams", text: text2, icon: "bot", tone: attention ? "warning" : briefs ? "accent" : working ? "success" : "neutral", tooltip: inLanguage(lang, "Ensemble: open the panel", "智能体团队：打开面板", "代理團隊：開啟面板"), visible: true }).catch(() => void 0);
