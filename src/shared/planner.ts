@@ -20,6 +20,14 @@ const EXAMPLE_ZH = {
   candidates: [{ name: "<简短标识，可留空>", agent: "<agent cli>", model: "<可选的模型 id>", notes: "擅长 / 适合：…\n成本或速度：…\n不要交给它：…" }],
 };
 
+const EXAMPLE_ZH_HANT = {
+  ...EXAMPLE,
+  name: "<簡短團隊名稱>",
+  goal: "<團隊目標>",
+  roles: [{ name: "<角色名稱，小寫英文>", agent: "<agent cli>", model: "<選填的模型 id>", folders: ["<相對路徑>"], instructions: "<這個角色負責什麼>" }],
+  candidates: [{ name: "<簡短代號，可留空>", agent: "<agent cli>", model: "<選填的模型 id>", notes: "擅長 / 適合：…\n成本或速度：…\n不要交給它：…" }],
+};
+
 export function plannerPrompt(goal: string, file: string, language: PromptLanguage, known: readonly string[] = KNOWN_AGENTS): string {
   const given = goal.trim();
   const agents = known.join(" ");
@@ -42,6 +50,27 @@ export function plannerPrompt(goal: string, file: string, language: PromptLangua
       "- 固定角色负责项目中稳定的区域（文件夹），2 到 6 个，职责不重叠；候选成员是模型池，协调器按描述分工，2 到 4 个，能力有差异。两者都可以有，但不能都为空。",
       "- model 可以留空（用该 CLI 的默认模型）；要写就写该 CLI 认得的模型 id，例如 claude 的 opus / sonnet / haiku。",
       "- 文字内容（goal、instructions、notes）用简体中文；name、角色名用小写英文。",
+    ].join("\n");
+  }
+  if (language === "zh-Hant") {
+    return [
+      "[ensemble] 請為這個專案設計一個代理團隊，並把它寫成團隊檔案。團隊由一個協調者帶領，成員在協調者的工作區裡各自以自己的 agent CLI 和模型執行。",
+      given ? `目標：${given}` : "沒有提供目標：請先閱讀專案（README、目錄結構、主要原始碼），弄清楚它是什麼、需要哪些工作，再寫出目標。",
+      "",
+      "## 步驟",
+      `1. 用 shell 查看本機安裝了哪些 agent CLI：\`for a in ${agents}; do command -v $a >/dev/null && echo $a; done\`。只能使用已安裝的。`,
+      `2. 把團隊寫成 JSON 檔案：${file}（相對於目前目錄；資料夾不存在就建立）。格式與下面完全一致，鍵名保持英文：`,
+      "```json",
+      JSON.stringify(EXAMPLE_ZH_HANT, null, 2),
+      "```",
+      `3. 執行 \`agent-team check-team ${file}\` 檢查；有錯誤就修改到通過為止。`,
+      "4. 最後用一兩句話說明團隊的組成和模式，然後結束。不要更動專案裡的其他檔案。",
+      "",
+      "## 規則",
+      `- mode："delegation"（委派，${MODE_SPECS.delegation.pattern}：拆分需求，成員各自獨立完成）適合能拆成職責清楚、互不相依的工作；"team"（團隊，${MODE_SPECS.team.pattern}：先與使用者確認需求簡報，成員共用任務看板並互相審查）適合彼此相依、需要統一約定或需求尚不明確的工作；"auto" 由協調者依需求選擇；"none" 不啟動成員。除非目標明顯需要某一種，否則用 "auto"。`,
+      "- 固定角色負責專案中穩定的區域（資料夾），2 到 6 個，職責不重疊；候選成員是模型池，協調者依描述分工，2 到 4 個，能力有所差異。兩者都可以有，但不能都是空的。",
+      "- model 可以留空（使用該 CLI 的預設模型）；要寫就寫該 CLI 認得的模型 id，例如 claude 的 opus / sonnet / haiku。",
+      "- 文字內容（goal、instructions、notes）用繁體中文（台灣慣用語）；name、角色名稱用小寫英文。",
     ].join("\n");
   }
   return [

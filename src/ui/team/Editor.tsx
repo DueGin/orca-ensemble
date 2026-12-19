@@ -7,7 +7,7 @@ import { t } from "../i18n";
 import { AgentAvatar, Button, Icon, Segmented } from "../kit";
 import { call } from "../orca";
 import { BrokenView } from "./Broken";
-import { FieldIssues, FolderChips, GrowText, hasError, IssuesContext, languageOptions, RuntimeEditor, Slot, Tool, useIssues, type LanguageChoice } from "./controls";
+import { FieldIssues, FolderChips, GrowText, hasError, IssuesContext, LANGUAGE_NAMES, languageOptions, RuntimeEditor, Slot, Tool, useIssues, type LanguageChoice } from "./controls";
 import type { DocSession } from "./doc";
 import { cleanRuntime, newCandidate, newRole, toDraft, uniqueName, takenNames, type CandidateDraft, type Draft, type RoleDraft, type RuntimeDraft, type TeamDraft } from "./draft";
 import { useHistory } from "./history";
@@ -586,7 +586,7 @@ export function Editor({ session, variant = "file", onBack }: { session: DocSess
                   <span className="te-fact"><Icon name="users" size={13} />{t("editor.roleCount", { count: team.roles.length })}</span>
                   <span className="te-fact"><Icon name="boxes" size={13} />{t("editor.candidateCount", { count: team.candidates.length })}</span>
                   {team.autoApprove ? <span className="te-fact"><Icon name="zap" size={13} />{t("editor.section.autoApprove")}</span> : null}
-                  {team.language ? <span className="te-fact"><Icon name="languages" size={13} />{team.language === "zh" ? "中文" : "English"}</span> : null}
+                  {team.language ? <span className="te-fact"><Icon name="languages" size={13} />{LANGUAGE_NAMES[team.language]}</span> : null}
                   {team.preset ? <span className="te-fact"><Icon name="star" size={13} />{t("editor.fromPreset", { name: team.preset.name })}</span> : null}
                 </div>
               </section>

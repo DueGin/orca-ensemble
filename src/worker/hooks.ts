@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { posix, win32 } from "node:path";
 import { promisify } from "node:util";
 import { cliModelArgs, FULL_ACCESS_ARGS, withFullAccess } from "../shared/agents";
-import { isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "../shared/modes";
+import { inLanguage, isPromptLanguage, isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "../shared/modes";
 import { baseName, ENV, isWslPath } from "../shared/paths";
 import { promptsFor } from "../shared/prompts";
 import { blankTeam, teamTitle, type Team } from "../shared/team";
@@ -121,10 +121,21 @@ export async function nativeLead(deps: HookDeps, input: { terminalId: string; wo
     // No team file or preset fits: a team of one candidate, the agent the user started.
     team = { ...blankTeam(input.directive.name || "ad hoc"), lead: { agent: input.agent, model: undefined, effort: undefined }, candidates: [{ name: input.agent, agent: input.agent, model: undefined, effort: undefined, notes: "" }] };
     source = { kind: "inline" };
-    note = input.directive.name ? `No team or preset named "${input.directive.name}" was found; the lead works with one candidate, ${input.agent}.` : "No team was chosen (this project has no single team file and no default team); the lead works with one candidate.";
   }
   const override = input.directive.mode && input.directive.mode !== team.mode ? input.directive.mode : null;
-  const language = team.language ?? (settings.language === "zh" || settings.language === "en" ? settings.language : languageFromLocale(deps.locale()));
+  const language = team.language ?? (isPromptLanguage(settings.language) ? settings.language : languageFromLocale(deps.locale()));
+  if (!found) {
+    const english = input.directive.name
+      ? `No team or preset named "${input.directive.name}" was found; the lead works with one candidate, ${input.agent}.`
+      : "No team was chosen (this project has no single team file and no default team); the lead works with one candidate.";
+    const simplified = input.directive.name
+      ? `找不到名为「${input.directive.name}」的团队或预设；协调器将使用一位候选成员 ${input.agent}。`
+      : "未选择团队（此项目没有唯一的团队文件，也没有默认团队）；协调器将使用一位候选成员。";
+    const traditional = input.directive.name
+      ? `找不到名為「${input.directive.name}」的團隊或預設組態；協調者將使用一位候選成員 ${input.agent}。`
+      : "未選擇團隊（此專案沒有唯一的團隊檔案，也沒有預設團隊）；協調者將使用一位候選成員。";
+    note = inLanguage(language, english, simplified, traditional);
+  }
   const parts = workspaceParts(input.workspaceId);
   const session: LeadSession = {
     terminalId: input.terminalId,

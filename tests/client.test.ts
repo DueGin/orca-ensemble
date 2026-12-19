@@ -80,6 +80,15 @@ describe("orca-ensemble's arguments", () => {
 });
 
 describe("starting a team session", () => {
+  it("documents and forwards the Traditional Chinese language override", async () => {
+    const { run, started } = harness();
+    expect((await run("help")).text).toContain("--language zh|zh-Hant|en");
+    const result = await run("start", "/code/app", "--team", "web", "--language", "zh-Hant", "Do it");
+    expect(result.isError).toBe(false);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({ language: "zh-Hant", request: "Do it" });
+  });
+
   it("uses the named team file of the project the path is in, with the request", async () => {
     const { run, started } = harness();
     const answer = await run("start", "/code/app", "--team", "docs", "--mode", "delegation", "Write", "the", "docs");

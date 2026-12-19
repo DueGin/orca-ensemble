@@ -1,5 +1,5 @@
-// `t("flow.title")`, `t("session.round", { round: 1, rounds: 2 })`; Chinese when Orca runs in Chinese.
-import { isZh } from "./orca";
+// `t("flow.title")`, `t("session.round", { round: 1, rounds: 2 })`; Simplified or Traditional Chinese when Orca runs in Chinese.
+import { uiLanguage } from "./orca";
 import { STRINGS } from "./strings";
 
 type Tree = typeof STRINGS.en;
@@ -14,7 +14,7 @@ function lookup(tree: unknown, path: string): string | undefined {
 }
 
 export function t(key: Key | string, vars: Record<string, string | number> = {}): string {
-  const tree = isZh() ? STRINGS.zh : STRINGS.en;
+  const tree = STRINGS[uiLanguage()];
   const count = typeof vars.count === "number" ? vars.count : null;
   const raw = (count !== null ? lookup(tree, `${key}_${count === 1 ? "one" : "other"}`) : undefined) ?? lookup(tree, key) ?? lookup(STRINGS.en, key) ?? key;
   return raw.replace(/\{\{(\w+)\}\}/g, (_, name: string) => (name in vars ? String(vars[name]) : ""));
