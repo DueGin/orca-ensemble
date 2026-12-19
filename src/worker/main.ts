@@ -45,6 +45,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   if (adopted.length) orca.log(`took in the teams of earlier versions from ${adopted.join(", ")}`);
   const store = new Store(dataDir(pluginRoot));
   await store.load();
+  adapter.consumePendingLaunch = (id) => store.takeLaunch(id);
   // A chat has no PATH from the launch hook: give its first message a stable command to name. Best effort: without the
   // shim (or on Windows), chats get the plugin's full path instead. The shim also carries this plugin's own agent-team,
   // so a chat works for the moment a reload or update keeps current.json away.
@@ -150,7 +151,10 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       const workspaceId = row?.workspaceId ?? context?.workspaceId ?? null;
       const path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
       return path ? { workspaceId, path } : null;
-    }).catch(() => null);
+    }).catch((error) => {
+      orca.log(`prompt hook: ${String(error)}`);
+      return null;
+    });
     return next(changedPrompt ?? event);
   });
 
