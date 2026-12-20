@@ -34,7 +34,8 @@ function TeamOption({ choice, on, onPick }: { choice: Choice; on: boolean; onPic
 
 export function StartTab({ state, onStarted }: { state: AppState; onStarted(terminalId: string): void }) {
   const focused = state.focused;
-  const { files } = useTeamFiles(focused?.path);
+  const remote = !!focused?.hostId && focused.hostId !== "local";
+  const { files } = useTeamFiles(remote ? null : focused?.path);
   const [picked, setPicked] = useState<string | null>(null);
   const [where, setWhere] = useState<"here" | "new">("here");
   const [name, setName] = useState("");
@@ -53,6 +54,7 @@ export function StartTab({ state, onStarted }: { state: AppState; onStarted(term
   const suggestedName = (request.trim().split("\n")[0] ?? "").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 36).toLowerCase() || "team-task";
 
   if (!focused) return <Empty icon="folder">{t("app.start.noWorkspace")}</Empty>;
+  if (remote) return <Empty icon="folder">{t("app.localOnly")}</Empty>;
 
   const start = () => {
     if (!choice || !focused.path) return;

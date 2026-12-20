@@ -222,6 +222,7 @@ export function createApi(deps: ApiDeps) {
         name: context.displayName,
         branch: context.branch,
         path: focusedPath,
+        hostId: focusedRow?.hostId ?? null,
         projectId: focusedProject?.id ?? null,
         projectPath: focusedProject?.path ?? null,
         projectName: focusedProject?.name ?? null,
@@ -277,10 +278,28 @@ export function createApi(deps: ApiDeps) {
     if ((deps.platform ?? process.platform) === "win32" && isWslPath(path)) throw new Error("Agent teams can't run in a WSL workspace yet: its agents can't reach the plugin. Pick a Windows workspace.");
   }
 
+  /** The host a checkout belongs to, when it isn't this machine (an SSH workspace). */
+  async function remoteHost(path: string | null | undefined): Promise<string | null> {
+    if (!path) return null;
+    const workspaces = (await adapter.listWorkspaces().catch(() => [])) ?? [];
+    const row = workspaces.find((entry) => entry.path === path);
+    if (row) return row.hostId && row.hostId !== "local" ? row.hostId : null;
+    const projects = (await orca.host.call<{ projects: { path: string; hostId: string }[] }>("project.list", {}).then((result) => result.projects).catch(() => [])) ?? [];
+    const project = projects.find((entry) => entry.path === path);
+    return project && project.hostId !== "local" ? project.hostId : null;
+  }
+
+  /** Refuses a workspace on a remote host: the worker runs on this machine and can't reach its files or agents. */
+  async function notRemote(path: string | null | undefined): Promise<void> {
+    if (await remoteHost(path)) throw new Error("Ensemble supports local workspaces only: this workspace is on a remote host, where the plugin can't reach its files or agents.");
+  }
+
   /** Starts a lead in a workspace (existing, or a new worktree of a project) on a team, with the user's request. */
   async function start(input: StartInput): Promise<{ terminalId: string; workspaceId: string | null; path: string }> {
     // Where the lead will run: a new worktree of the project, else the workspace (or the project) named.
-    notInWsl(input.newWorkspace && input.projectPath ? input.projectPath : (input.workspacePath ?? input.projectPath));
+    const target = input.newWorkspace && input.projectPath ? input.projectPath : (input.workspacePath ?? input.projectPath);
+    notInWsl(target);
+    await notRemote(target);
     const settings = await deps.settings();
     const picked = await resolveTeam(input.team);
     let team = picked.team;
@@ -326,6 +345,7 @@ export function createApi(deps: ApiDeps) {
   /** Makes an agent already running in the focused workspace a team's lead. */
   async function adopt(input: { terminalId: string; workspaceId: string | null; path: string; team: StartInput["team"]; mode?: TeamMode; language?: PromptLanguage }): Promise<{ ok: true }> {
     notInWsl(input.path);
+    await notRemote(input.path);
     const settings = await deps.settings();
     const picked = await resolveTeam(input.team);
     let team = picked.team;
@@ -408,10 +428,14 @@ export function createApi(deps: ApiDeps) {
 
   return {
     state,
-    openTeamFile: async ({ root, file }: { root: string; file: string }) => openFileAt(root, file),
+    openTeamFile: async ({ root, file }: { root: string; file: string }) => {
+      await notRemote(root);
+      return openFileAt(root, file);
+    },
     /** Starts a planner agent that reads the project and writes a team file, opened in the team editor when done. */
     planTeam: async ({ root, workspaceId, goal, name, language, agent, model }: { root: string; workspaceId?: string | null; goal: string; name: string; language?: PromptLanguage; agent?: string; model?: string }) => {
       notInWsl(root);
+      await notRemote(root);
       const settings = await deps.settings();
       const lang = toLanguage(language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
       let file = `${TEAMS_DIR}/${teamFileName(name || "team")}`;
@@ -424,6 +448,7 @@ export function createApi(deps: ApiDeps) {
       return { terminalId, file };
     },
     createTeam: async ({ root, name, presetId }: { root: string; name: string; presetId?: string }) => {
+      await notRemote(root);
       const preset = presetId ? (await readPresets(orca)).find((entry) => entry.id === presetId) : undefined;
       const team: Team = preset ? { ...structuredClone(preset.team), name: name.trim() || teamTitle(preset.team), preset: { id: preset.id, name: teamTitle(preset.team) } } : { ...blankTeam(name.trim()), language: undefined };
       const file = await saveTeamFile(root, team);
@@ -467,8 +492,14 @@ export function createApi(deps: ApiDeps) {
       const checked = checkTeam(team);
       return checked.ok ? { ok: true as const, team: checked.team } : { ok: false as const, errors: checked.errors };
     },
-    saveTeam: async ({ root, team, file }: { root: string; team: Team; file?: string }) => ({ file: await saveTeamFile(root, team, file) }),
-    teamFiles: async ({ root }: { root: string }) => teamFiles(root),
+    saveTeam: async ({ root, team, file }: { root: string; team: Team; file?: string }) => {
+      await notRemote(root);
+      return { file: await saveTeamFile(root, team, file) };
+    },
+    teamFiles: async ({ root }: { root: string }) => {
+      await notRemote(root);
+      return teamFiles(root);
+    },
     presets: async () => readPresets(orca),
     savePreset: async ({ preset }: { preset: { id?: string; team: Team } }) => {
       const checked = checkTeam(preset.team);
