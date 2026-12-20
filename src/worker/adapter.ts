@@ -68,6 +68,19 @@ export function launchRefusal(message: string, code?: string): LaunchRefusal | n
   return null;
 }
 
+const WORKTREE_SELECTOR_PREFIX = /^(?:id|folder|path|name|branch|identity|issue):/;
+
+/** An Orca `--worktree` selector for a workspace id when known, else its path. Ids that already carry a selector
+ * prefix are passed through so they are not double-prefixed. */
+export function worktreeSelector(workspaceId?: string | null, path?: string | null): string | null {
+  if (workspaceId) {
+    if (WORKTREE_SELECTOR_PREFIX.test(workspaceId) || workspaceId === "current" || workspaceId === "active") return workspaceId;
+    if (workspaceId.startsWith("wt2:")) return `identity:${workspaceId}`;
+    return `id:${workspaceId}`;
+  }
+  return path ? `path:${path}` : null;
+}
+
 export interface WorkspaceRow {
   id: string;
   kind: "worktree" | "folder";
@@ -466,7 +479,7 @@ export class OrcaAdapter {
     const cached = this.chatListings.get(scope);
     if (cached && Date.now() - cached.at < 10_000) return cached.chats;
     type Listed = { agents?: { kind?: string; orcaSessionId?: string; paneKey?: string; state?: AgentState }[] };
-    const selector = workspaceId ? `id:${workspaceId}` : path ? `path:${path}` : null;
+    const selector = worktreeSelector(workspaceId, path);
     const chats = this.runCli<Listed>(["agent", "list", ...(selector ? ["--worktree", selector] : [])], 15_000)
       .then((result) => {
         const states = new Map<string, AgentState>();
@@ -697,7 +710,7 @@ export class OrcaAdapter {
     const launchId = marker?.[1] ?? null;
     const hookModel = input.agent === "opencode2" && surface === "terminal" && !!launchId;
     // The workspace id resolves the lead's own workspace when several Orca workspaces share its folder (#49).
-    const worktree = input.workspaceId ? `id:${input.workspaceId}` : `path:${input.path}`;
+    const worktree = worktreeSelector(input.workspaceId, input.path) ?? `path:${input.path}`;
     const args = ["agent", "launch", "--agent", input.agent, "--worktree", worktree, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt, input.openCodeAgent)];
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
@@ -818,7 +831,7 @@ export class OrcaAdapter {
     const key = workspaceId ?? path;
     const known = this.senders.get(key);
     if (known && (await this.terminalAlive(known))) return known;
-    const selector = workspaceId ? `id:${workspaceId}` : `path:${path}`;
+    const selector = worktreeSelector(workspaceId, path) ?? `path:${path}`;
     const created = await this.runCli<{ terminal: { handle: string } }>(["terminal", "create", "--worktree", selector, "--title", "Ensemble", "--command", senderCommand()], 60_000);
     this.senders.set(key, created.terminal.handle);
     return created.terminal.handle;
