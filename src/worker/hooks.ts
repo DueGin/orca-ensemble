@@ -7,7 +7,7 @@ import { posix, win32 } from "node:path";
 import { promisify } from "node:util";
 import { cliModelArgs, FULL_ACCESS_ARGS, withFullAccess } from "../shared/agents";
 import { inLanguage, isPromptLanguage, isTeamMode, languageFromLocale, PLUGIN_MESSAGE_PREFIX, type TeamMode } from "../shared/modes";
-import { baseName, ENV, isWslPath } from "../shared/paths";
+import { baseName, ENV, isWslPath, workspaceParts } from "../shared/paths";
 import { promptsFor } from "../shared/prompts";
 import { blankTeam, teamTitle, type Team } from "../shared/team";
 import type { LaunchNote, OrcaWorker } from "./adapter";
@@ -98,13 +98,6 @@ export interface HookDeps {
   platform?: NodeJS.Platform;
   /** Seeds an OpenCode 2 session within the launch hook's budget; returns the session id (or details), or null to continue without it. */
   seedOpenCodeSession?: (input: { executable: string; cwd: string | null; env: Record<string, string>; prompt: string; model?: string; effort?: string; openCodeAgent?: string; timeoutMs?: number }) => Promise<OpenCodeSeedResult>;
-}
-
-/** A workspace id from a hook (`<projectId>::<path>`) as its parts. */
-function workspaceParts(workspaceId: string | null): { projectId: string | null; path: string | null } {
-  if (!workspaceId) return { projectId: null, path: null };
-  const at = workspaceId.indexOf("::");
-  return at < 0 ? { projectId: null, path: null } : { projectId: workspaceId.slice(0, at), path: workspaceId.slice(at + 2) };
 }
 
 /** The lead session a native `@team` start makes, or why it can't. */

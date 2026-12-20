@@ -105,7 +105,7 @@ export interface WorkspaceAgentView {
 
 export interface AppState {
   /** The focused workspace, with its agents. */
-  focused: { workspaceId: string | null; name: string; branch: string; path: string | null; projectId: string | null; projectPath: string | null; projectName: string | null; projectKind: "git" | "folder" | null; agents: WorkspaceAgentView[] } | null;
+  focused: { workspaceId: string | null; name: string; branch: string; path: string | null; hostId: string | null; projectId: string | null; projectPath: string | null; projectName: string | null; projectKind: "git" | "folder" | null; agents: WorkspaceAgentView[] } | null;
   leads: LeadView[];
   /** Planner agents writing team files in the focused checkout, newest first. */
   planners: { terminalId: string; file: string; goal: string; status: "planning" | "done" | "failed"; errors: string[]; startedAt: string }[];
@@ -120,6 +120,8 @@ export interface StartInput {
   /** A project (new worktree) or an existing workspace path. */
   projectPath?: string;
   workspacePath?: string;
+  /** The focused workspace's id, so its own workspace is named when several share a folder (#49). */
+  workspaceId?: string | null;
   newWorkspace?: { name: string; baseBranch?: string };
   team: { kind: "file"; file: string; root: string } | { kind: "preset"; presetId: string } | { kind: "inline"; team: Team };
   request: string;

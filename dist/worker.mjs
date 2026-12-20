@@ -133,6 +133,13 @@ function baseName(path, os = process.platform) {
   if (os === "win32") return path.split(/[\\/]/).filter(Boolean).pop() ?? "";
   return path.split("/").pop() ?? "";
 }
+function workspaceParts(workspaceId) {
+  if (!workspaceId) return { projectId: null, path: null };
+  const at = workspaceId.indexOf("::");
+  if (at < 0) return { projectId: null, path: null };
+  const path = workspaceId.slice(at + 2).replace(/::workspace:[0-9a-f-]{36}$/, "");
+  return { projectId: workspaceId.slice(0, at), path };
+}
 function isWslPath(path) {
   return !!path && /^\\\\(?:[.?]\\UNC\\)?wsl(?:\.localhost|\$)\\/i.test(path.replace(/\//g, "\\"));
 }
@@ -8757,11 +8764,6 @@ function parseDirective(prompt) {
   const mode = words.length && isTeamMode(words.at(-1).toLowerCase()) ? words.pop().toLowerCase() : null;
   return { name: words.join(" "), mode, request: prompt.slice(match[0].length).trim() };
 }
-function workspaceParts(workspaceId) {
-  if (!workspaceId) return { projectId: null, path: null };
-  const at = workspaceId.indexOf("::");
-  return at < 0 ? { projectId: null, path: null } : { projectId: workspaceId.slice(0, at), path: workspaceId.slice(at + 2) };
-}
 async function nativeLead(deps, input) {
   const settings = await deps.settings();
   const found = await resolveNamedTeam(deps.orca, input.path, input.directive.name, settings.defaultTeam);
@@ -9293,6 +9295,8 @@ var OrcaAdapter = class _OrcaAdapter {
   chatsBySession = /* @__PURE__ */ new Map();
   /** The workspace path a message to a chat is sent from (the team's), set by the collaboration code. */
   chatHome = () => null;
+  /** The workspace id a message to a chat is sent from, set by the collaboration code; null when unknown. */
+  chatWorkspaceId = () => null;
   /** The lead of a chat's team (or the chat itself when it leads), set by the collaboration code. */
   chatLead = () => null;
   /** The `agent-team` command, for agents whose shell has no PATH from the launch hook (chats). */
@@ -9427,7 +9431,14 @@ var OrcaAdapter = class _OrcaAdapter {
       const result = { agents: listed.agents.map((row) => row.terminalId || !row.sessionId || !this.chatsBySession.has(row.sessionId) ? row : { ...row, terminalId: this.chatsBySession.get(row.sessionId) }) };
       if (scoped || !workspaceId) return result.agents;
       const focused = await this.focusedWorkspace().catch(() => null);
-      const same = (a, b) => !!a && !!b && (a === b || a.endsWith(`::${b.split("::").pop()}`) || b.endsWith(`::${a.split("::").pop()}`));
+      const same = (a, b) => {
+        if (!a || !b) return false;
+        if (a === b) return true;
+        const pa = workspaceParts(a);
+        const pb = workspaceParts(b);
+        if (pa.projectId && pb.projectId) return false;
+        return (pa.path ?? a) === (pb.path ?? b);
+      };
       return focused?.workspaceId && same(focused.workspaceId, workspaceId) ? result.agents : [];
     } catch {
       return [];
@@ -9439,10 +9450,10 @@ var OrcaAdapter = class _OrcaAdapter {
    * chat's workspace). Cached for 10 s; null when the terminal is gone or the chat isn't listed.
    */
   probes = /* @__PURE__ */ new Map();
-  async probeState(terminalId, path) {
+  async probeState(terminalId, path, workspaceId) {
     const known = this.agents.get(terminalId);
     if (known) return known.state;
-    if (isChatHandle(terminalId)) return (await this.listedChats(path) ?? (path ? await this.listedChats() : null))?.get(terminalId) ?? null;
+    if (isChatHandle(terminalId)) return (await this.listedChats(path, workspaceId) ?? (path || workspaceId ? await this.listedChats() : null))?.get(terminalId) ?? null;
     const cached2 = this.probes.get(terminalId);
     if (cached2 && Date.now() - cached2.at < 1e4) return cached2.state;
     let state = null;
@@ -9462,11 +9473,12 @@ var OrcaAdapter = class _OrcaAdapter {
    * started sends none (#38). Cached for 10 s; null when the CLI can't tell.
    */
   chatListings = /* @__PURE__ */ new Map();
-  listedChats(path) {
-    const scope = path ?? "";
+  listedChats(path, workspaceId) {
+    const scope = workspaceId ?? path ?? "";
     const cached2 = this.chatListings.get(scope);
     if (cached2 && Date.now() - cached2.at < 1e4) return cached2.chats;
-    const chats = this.runCli(["agent", "list", ...path ? ["--worktree", `path:${path}`] : []], 15e3).then((result) => {
+    const selector = workspaceId ? `id:${workspaceId}` : path ? `path:${path}` : null;
+    const chats = this.runCli(["agent", "list", ...selector ? ["--worktree", selector] : []], 15e3).then((result) => {
       const states = /* @__PURE__ */ new Map();
       for (const row of result.agents ?? []) {
         const handle = chatHandleFromPaneKey(row.paneKey) ?? (row.kind === "chat" && row.orcaSessionId ? `${CHAT_HANDLE_PREFIX}${row.orcaSessionId}` : null);
@@ -9673,7 +9685,8 @@ ${model ?? ""}`;
     const marker = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/);
     const launchId = marker?.[1] ?? null;
     const hookModel = input.agent === "opencode2" && surface === "terminal" && !!launchId;
-    const args = ["agent", "launch", "--agent", input.agent, "--worktree", `path:${input.path}`, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt, input.openCodeAgent)];
+    const worktree = input.workspaceId ? `id:${input.workspaceId}` : `path:${input.path}`;
+    const args = ["agent", "launch", "--agent", input.agent, "--worktree", worktree, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt, input.openCodeAgent)];
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
     const focusAfterLaunch = input.focus && deferOpenCodeFocus(input.agent, surface);
@@ -9774,14 +9787,16 @@ ${model ?? ""}`;
     await this.runCli(args).catch(() => void 0);
   }
   // ----- Mail to chats
-  /** The quiet terminal each workspace's mail to chats is sent from, by workspace path. */
+  /** The quiet terminal each workspace's mail to chats is sent from, by workspace id (or path when no id is known). */
   senders = /* @__PURE__ */ new Map();
   /** The terminal mail to chats in the workspace at `path` comes from, made when there is none. */
-  async sender(path) {
-    const known = this.senders.get(path);
+  async sender(path, workspaceId) {
+    const key2 = workspaceId ?? path;
+    const known = this.senders.get(key2);
     if (known && await this.terminalAlive(known)) return known;
-    const created = await this.runCli(["terminal", "create", "--worktree", `path:${path}`, "--title", "Ensemble", "--command", senderCommand()], 6e4);
-    this.senders.set(path, created.terminal.handle);
+    const selector = workspaceId ? `id:${workspaceId}` : `path:${path}`;
+    const created = await this.runCli(["terminal", "create", "--worktree", selector, "--title", "Ensemble", "--command", senderCommand()], 6e4);
+    this.senders.set(key2, created.terminal.handle);
     return created.terminal.handle;
   }
   /**
@@ -9799,6 +9814,7 @@ ${model ?? ""}`;
     };
     const home2 = this.chatHome(handle);
     if (!home2) return false;
+    const homeWorkspaceId = this.chatWorkspaceId(handle);
     const subject = (text2.replace(/^\[[^\]]*\]\s*/, "").split("\n").find((line) => line.trim()) ?? "Ensemble").trim().slice(0, 80) || "Ensemble";
     const lead = this.chatLead(handle);
     if (callerIs(lead)) {
@@ -9810,7 +9826,7 @@ ${model ?? ""}`;
       }
     }
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const from = await this.sender(home2);
+      const from = await this.sender(home2, homeWorkspaceId);
       try {
         await botTyped((extra) => this.runCli(["orchestration", "send", "--from", from, "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text2, ...extra], 3e4));
         this.noteWorking(handle);
@@ -9818,7 +9834,7 @@ ${model ?? ""}`;
       } catch (error2) {
         const code = error2.code ?? "";
         if (/sender|terminal_not_found|no_active/i.test(code) && attempt === 0) {
-          this.senders.delete(home2);
+          this.senders.delete(homeWorkspaceId ?? home2);
           continue;
         }
         if (code === "session_not_found" || code === "session_closed") this.goneChats.add(handle);
@@ -10754,6 +10770,10 @@ function initCollaboration(adapter, runs, readTeam, teamBin = "agent-team", team
     const member = store.member(handle);
     return store.lead(handle)?.path ?? (member ? store.lead(member.leadTerminalId)?.path : null) ?? null;
   };
+  adapter.chatWorkspaceId = (handle) => {
+    const member = store.member(handle);
+    return store.lead(handle)?.workspaceId ?? (member ? store.lead(member.leadTerminalId)?.workspaceId : null) ?? null;
+  };
 }
 async function leadContext(caller) {
   await store.load();
@@ -10826,7 +10846,7 @@ async function isIdleAgent(terminalId, workspaceId) {
   if (!orca().stateOf(terminalId)) await refreshAgents(workspaceId);
   if (!orca().stateOf(terminalId)) {
     const lead = store.lead(store.member(terminalId)?.leadTerminalId ?? terminalId);
-    const probed = await orca().probeState(terminalId, lead?.path);
+    const probed = await orca().probeState(terminalId, lead?.path, lead?.workspaceId);
     return probed === "done" || probed === "waiting";
   }
   if (orca().isIdle(terminalId)) return true;
@@ -10889,11 +10909,11 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   let notes = [];
   let started;
   try {
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, workspaceId: ctx.lead.workspaceId, agent: spec.agent, model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, prompt: wanted === "chat" ? forChat : forTerminal, chatPrompt: forChat, surface: wanted, as: leadId });
   } catch (error2) {
     if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
     notes = [inLanguage(lang, `${spec.name}: this Orca cannot open ${spec.agent} as a chat here; started it in a terminal instead.`, `${spec.name}：Orca 这个版本不能以图形界面打开 ${spec.agent}，改用命令行（终端）。`, `${spec.name}：Orca 這個版本不能以圖形介面開啟 ${spec.agent}，改用命令列（終端）。`)];
-    started = await orca().launch({ path: ctx.lead.path, agent: spec.agent, model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, prompt: forTerminal, surface: "terminal", as: leadId });
+    started = await orca().launch({ path: ctx.lead.path, workspaceId: ctx.lead.workspaceId, agent: spec.agent, model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, prompt: forTerminal, surface: "terminal", as: leadId });
   }
   if (store.lead(leadId)?.endedAt) {
     await orca().closeTerminal(started.terminalId);
@@ -13077,7 +13097,7 @@ function createApi(deps) {
   async function refreshStates(workspaces) {
     const wanted = /* @__PURE__ */ new Set();
     for (const lead of store2.leads().filter((entry) => !entry.endedAt)) {
-      const row = workspaces.find((entry) => entry.path === lead.path);
+      const row = (lead.workspaceId ? workspaces.find((entry) => entry.id === lead.workspaceId) : void 0) ?? workspaces.find((entry) => entry.path === lead.path);
       if (row) wanted.add(row.id);
       if (!lead.workspaceId && row) await store2.patchLead(lead.terminalId, { workspaceId: row.id });
     }
@@ -13091,8 +13111,13 @@ function createApi(deps) {
     }));
   }
   async function probeStates() {
-    const terminals = [...store2.leads().filter((lead) => !lead.endedAt).map((lead) => lead.terminalId), ...store2.members().filter((member) => !store2.lead(member.leadTerminalId)?.endedAt).map((member) => member.terminalId)];
-    const probed = await Promise.all(terminals.filter((id) => !adapter.stateOf(id)).slice(0, 12).map(async (id) => [id, await adapter.probeState(id)]));
+    const places = /* @__PURE__ */ new Map();
+    for (const lead of store2.leads().filter((entry) => !entry.endedAt)) places.set(lead.terminalId, { path: lead.path, workspaceId: lead.workspaceId });
+    for (const member of store2.members().filter((entry) => !store2.lead(entry.leadTerminalId)?.endedAt)) {
+      const lead = store2.lead(member.leadTerminalId);
+      if (lead) places.set(member.terminalId, { path: lead.path, workspaceId: lead.workspaceId });
+    }
+    const probed = await Promise.all([...places.keys()].filter((id) => !adapter.stateOf(id)).slice(0, 12).map(async (id) => [id, await adapter.probeState(id, places.get(id)?.path, places.get(id)?.workspaceId)]));
     probeCache = new Map(probed);
   }
   let probeCache = /* @__PURE__ */ new Map();
@@ -13106,7 +13131,7 @@ function createApi(deps) {
     await refreshStates(workspaces).catch(() => void 0);
     await probeStates().catch(() => void 0);
     const focusedRow = focusedId ? workspaces.find((row) => row.id === focusedId || focusedId.endsWith(`::${row.path}`)) : void 0;
-    const focusedPath = focusedRow?.path ?? (focusedId?.includes("::") ? focusedId.slice(focusedId.indexOf("::") + 2) : null);
+    const focusedPath = focusedRow?.path ?? workspaceParts(focusedId).path;
     const projectList = await projects();
     const focusedProject = projectList.find((project) => project.id === focusedRow?.projectId) ?? projectList.find((project) => focusedPath === project.path);
     const agents = focusedId ? await adapter.listAgents(focusedId) : [];
@@ -13120,6 +13145,7 @@ function createApi(deps) {
         name: context.displayName,
         branch: context.branch,
         path: focusedPath,
+        hostId: focusedRow?.hostId ?? null,
         projectId: focusedProject?.id ?? null,
         projectPath: focusedProject?.path ?? null,
         projectName: focusedProject?.name ?? null,
@@ -13142,10 +13168,10 @@ function createApi(deps) {
     const prompt = input.prompt;
     let started;
     try {
-      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, openCodeAgent: lead.openCodeAgent, prompt, chatPrompt: input.chatPrompt, focus: true, surface: wanted });
+      started = await adapter.launch({ path: input.path, workspaceId: input.workspaceId, agent: lead.agent, model, effort: lead.effort, openCodeAgent: lead.openCodeAgent, prompt, chatPrompt: input.chatPrompt, focus: true, surface: wanted });
     } catch (error2) {
       if (!(error2 instanceof LaunchRefused) || wanted !== "chat") throw error2;
-      started = await adapter.launch({ path: input.path, agent: lead.agent, model, effort: lead.effort, openCodeAgent: lead.openCodeAgent, prompt, focus: true, surface: "terminal" });
+      started = await adapter.launch({ path: input.path, workspaceId: input.workspaceId, agent: lead.agent, model, effort: lead.effort, openCodeAgent: lead.openCodeAgent, prompt, focus: true, surface: "terminal" });
     }
     await noteLaunchAdjustment(lead.agent, started.note);
     return started;
@@ -13159,8 +13185,22 @@ function createApi(deps) {
   function notInWsl(path) {
     if ((deps.platform ?? process.platform) === "win32" && isWslPath(path)) throw new Error("Agent teams can't run in a WSL workspace yet: its agents can't reach the plugin. Pick a Windows workspace.");
   }
+  async function remoteHost(path) {
+    if (!path) return null;
+    const workspaces = await adapter.listWorkspaces().catch(() => []) ?? [];
+    const row = workspaces.find((entry) => entry.path === path);
+    if (row) return row.hostId && row.hostId !== "local" ? row.hostId : null;
+    const projects2 = await orca2.host.call("project.list", {}).then((result) => result.projects).catch(() => []) ?? [];
+    const project = projects2.find((entry) => entry.path === path);
+    return project && project.hostId !== "local" ? project.hostId : null;
+  }
+  async function notRemote(path) {
+    if (await remoteHost(path)) throw new Error("Ensemble supports local workspaces only: this workspace is on a remote host, where the plugin can't reach its files or agents.");
+  }
   async function start(input) {
-    notInWsl(input.newWorkspace && input.projectPath ? input.projectPath : input.workspacePath ?? input.projectPath);
+    const target = input.newWorkspace && input.projectPath ? input.projectPath : input.workspacePath ?? input.projectPath;
+    notInWsl(target);
+    await notRemote(target);
     const settings = await deps.settings();
     const picked = await resolveTeam(input.team);
     let team = picked.team;
@@ -13197,16 +13237,18 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
     }
     const path = input.workspacePath ?? input.projectPath;
     if (!path) throw new Error("Pick a workspace or a project.");
-    await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId: null, path }, model, effort: team.lead.effort, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-    const { terminalId } = await startLead({ path, team, prompt: marked, chatPrompt: chatMarked });
+    const workspaceId = input.workspaceId ?? null;
+    await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId, path }, model, effort: team.lead.effort, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+    const { terminalId } = await startLead({ path, workspaceId, team, prompt: marked, chatPrompt: chatMarked });
     await store2.updateIndex((index) => {
       const lead = index.leads[terminalId];
-      index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId: null, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, path, projectName: baseName(path) };
+      index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? workspaceId, path, projectName: baseName(path) };
     });
-    return { terminalId, workspaceId: store2.lead(terminalId)?.workspaceId ?? null, path };
+    return { terminalId, workspaceId: store2.lead(terminalId)?.workspaceId ?? workspaceId, path };
   }
   async function adopt(input) {
     notInWsl(input.path);
+    await notRemote(input.path);
     const settings = await deps.settings();
     const picked = await resolveTeam(input.team);
     let team = picked.team;
@@ -13258,7 +13300,7 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
     if (!run || !lead) return { ok: false, error: "The run was not found." };
     const file = await runReportFile(lead, run.id);
     const workspaces = await adapter.listWorkspaces().catch(() => []);
-    const ids = [...new Set([workspaces.find((row) => row.path === lead.path)?.id, lead.workspaceId].filter((id) => !!id))];
+    const ids = [...new Set([lead.workspaceId, workspaces.find((row) => row.id === lead.workspaceId || row.path === lead.path)?.id].filter((id) => !!id))];
     for (const workspaceId of ids) {
       try {
         await adapter.openFile(workspaceId, file);
@@ -13281,10 +13323,14 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
   }
   return {
     state,
-    openTeamFile: async ({ root, file }) => openFileAt(root, file),
+    openTeamFile: async ({ root, file }) => {
+      await notRemote(root);
+      return openFileAt(root, file);
+    },
     /** Starts a planner agent that reads the project and writes a team file, opened in the team editor when done. */
-    planTeam: async ({ root, goal, name: name2, language, agent, model }) => {
+    planTeam: async ({ root, workspaceId, goal, name: name2, language, agent, model }) => {
       notInWsl(root);
+      await notRemote(root);
       const settings = await deps.settings();
       const lang = toLanguage(language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
       let file = `${TEAMS_DIR}/${teamFileName(name2 || "team")}`;
@@ -13292,12 +13338,13 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents() ?? KNOWN_AGENTS);
       await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, model, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-      const { terminalId } = await adapter.launch({ path: root, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]
+      const { terminalId } = await adapter.launch({ path: root, workspaceId, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]
 ${prompt}`, focus: false });
       if (!store2.planner(terminalId)) await store2.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
       return { terminalId, file };
     },
     createTeam: async ({ root, name: name2, presetId }) => {
+      await notRemote(root);
       const preset = presetId ? (await readPresets(orca2)).find((entry) => entry.id === presetId) : void 0;
       const team = preset ? { ...structuredClone(preset.team), name: name2.trim() || teamTitle(preset.team), preset: { id: preset.id, name: teamTitle(preset.team) } } : { ...blankTeam(name2.trim()), language: void 0 };
       const file = await saveTeamFile(root, team);
@@ -13340,8 +13387,14 @@ ${prompt}`, focus: false });
       const checked = checkTeam(team);
       return checked.ok ? { ok: true, team: checked.team } : { ok: false, errors: checked.errors };
     },
-    saveTeam: async ({ root, team, file }) => ({ file: await saveTeamFile(root, team, file) }),
-    teamFiles: async ({ root }) => teamFiles(root),
+    saveTeam: async ({ root, team, file }) => {
+      await notRemote(root);
+      return { file: await saveTeamFile(root, team, file) };
+    },
+    teamFiles: async ({ root }) => {
+      await notRemote(root);
+      return teamFiles(root);
+    },
     presets: async () => readPresets(orca2),
     savePreset: async ({ preset }) => {
       const checked = checkTeam(preset.team);
@@ -13485,7 +13538,7 @@ function placeOf(projects, workspaces, given) {
   const workspace = workspaces.filter((row) => inside(row.path)).sort((a, b) => b.path.length - a.path.length)[0];
   const project = (workspace?.projectId ? projects.find((entry) => entry.id === workspace.projectId) : void 0) ?? projects.filter((entry) => inside(entry.path)).sort((a, b) => b.path.length - a.path.length)[0] ?? projects.find((entry) => entry.name === given);
   if (!project) return null;
-  return { project, path: workspace ? normalized(workspace.path) : project.path };
+  return { project, path: workspace ? normalized(workspace.path) : project.path, ...workspace?.id ? { workspaceId: workspace.id } : {} };
 }
 function sessionLines(lead) {
   const run = lead.run;
@@ -13617,7 +13670,7 @@ async function handleClient(request, deps) {
       const state = await api.state();
       const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where);
       if (!place) return fail2(`Orca has no project at ${where}. Add the folder to Orca first; \`orca-ensemble projects\` lists them.`);
-      const { project, path } = place;
+      const { project, path, workspaceId } = place;
       const mode = text(flags.mode);
       if (mode && !isTeamMode(mode)) return fail2(`--mode takes ${TEAM_MODES.join(", ")}.`);
       const language = text(flags.language);
@@ -13645,7 +13698,7 @@ async function handleClient(request, deps) {
       if (file?.errors.length) return fail2(`The team file ${file.file} has problems: ${file.errors.join("; ")}`);
       const worktree = text(flags.worktree);
       const input = {
-        ...worktree ? { projectPath: project.path, newWorkspace: { name: worktree } } : { workspacePath: path },
+        ...worktree ? { projectPath: project.path, newWorkspace: { name: worktree } } : { workspacePath: path, ...workspaceId ? { workspaceId } : {} },
         team: file ? { kind: "file", file: file.file, root: project.path } : { kind: "preset", presetId: preset.id },
         request: requestText,
         ...mode ? { mode } : {},
@@ -14053,7 +14106,7 @@ async function activate(orca2) {
       const row = adapter.agents.get(terminalId);
       const context = await adapter.focusedWorkspace().catch(() => null);
       const workspaceId = row?.workspaceId ?? context?.workspaceId ?? null;
-      const path = workspaceId?.includes("::") ? workspaceId.slice(workspaceId.indexOf("::") + 2) : null;
+      const path = workspaceParts(workspaceId).path;
       return path ? { workspaceId, path } : null;
     }).catch((error2) => {
       orca2.log(`prompt hook: ${String(error2)}`);

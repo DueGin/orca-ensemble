@@ -634,6 +634,7 @@ export const STRINGS = {
     "planFailed": "{{file}} has problems",
     "create": "Create"
    },
+   "localOnly": "Ensemble supports local workspaces only. This workspace is on a remote host; SSH and remote Orca servers are not supported yet.",
    "problems": "Setup problems",
    "loading": "Loading…",
    "error": "Something went wrong: {{error}}",
@@ -1271,6 +1272,7 @@ export const STRINGS = {
     "planFailed": "{{file}} 有问题",
     "create": "创建"
    },
+   "localOnly": "Ensemble 目前只支持本地工作区。这个工作区在远程主机上，暂不支持 SSH 和远程 Orca 服务器。",
    "problems": "配置问题",
    "loading": "加载中…",
    "error": "出错了：{{error}}",
@@ -1911,6 +1913,7 @@ export const STRINGS = {
     "planFailed": "{{file}} 有問題",
     "create": "建立"
    },
+   "localOnly": "Ensemble 目前只支援本機工作區。這個工作區在遠端主機上，暫不支援 SSH 和遠端 Orca 伺服器。",
    "problems": "設定問題",
    "loading": "載入中…",
    "error": "發生錯誤：{{error}}",
