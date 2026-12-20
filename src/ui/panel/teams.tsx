@@ -99,7 +99,7 @@ export function TeamsTab({ state, refresh, onEditPreset }: { state: AppState; re
             <input className="input" value={planName} placeholder={t("app.teams.newName")} onChange={(event) => setPlanName(event.target.value)} />
             <Button icon="sparkles" disabled={planning} onClick={() => {
               setPlanning(true);
-              void call("planTeam", { root, goal, name: planName.trim() || "team" }).then(() => { setGoal(""); refresh(); }, (reason: unknown) => setError(String(reason))).finally(() => setPlanning(false));
+              void call("planTeam", { root, workspaceId: state.focused?.workspaceId ?? undefined, goal, name: planName.trim() || "team" }).then(() => { setGoal(""); refresh(); }, (reason: unknown) => setError(String(reason))).finally(() => setPlanning(false));
             }}>{t("app.teams.planGo")}</Button>
           </div>
           {state.planners.map((job) => (

@@ -63,7 +63,7 @@ export function StartTab({ state, onStarted }: { state: AppState; onStarted(term
       request,
       ...(mode === "team-default" ? {} : { mode }),
       ...(language === "auto" ? {} : { language }),
-      ...(where === "new" && canNew ? { projectPath: focused.projectPath!, newWorkspace: { name: name.trim() || suggestedName } } : { workspacePath: focused.path }),
+      ...(where === "new" && canNew ? { projectPath: focused.projectPath!, newWorkspace: { name: name.trim() || suggestedName } } : { workspacePath: focused.path, workspaceId: focused.workspaceId }),
     };
     void call("start", input, 200_000)
       .then((result) => onStarted(result.terminalId))
