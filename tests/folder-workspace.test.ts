@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
+import { OrcaAdapter, worktreeSelector, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
 import { onAgentLaunch, type HookDeps } from "../src/worker/hooks";
 import { Store } from "../src/worker/store";
@@ -109,6 +109,53 @@ describe("workspace selectors", () => {
     expect(await adapter.mail("chat:session-1", "hello")).toBe(true);
     const create = calls.find((args) => args[0] === "terminal" && args[1] === "create")!;
     expect(selectorOf(create)).toEqual(["--worktree", `id:${id}`]);
+  });
+
+  it("normalizes workspace ids into single-prefixed worktree selectors", () => {
+    for (const selector of ["identity:wt2:local:abc", "folder:folder-1", "id:repo::/tmp/a", "path:/tmp/a", "name:web", "branch:main", "issue:12", "current", "active"]) {
+      expect(worktreeSelector(selector, "/tmp/other")).toBe(selector);
+    }
+    expect(worktreeSelector("wt2:local:abc", "/tmp/other")).toBe("identity:wt2:local:abc");
+    expect(worktreeSelector("repo::/tmp/a", "/tmp/other")).toBe("id:repo::/tmp/a");
+    expect(worktreeSelector(null, "/tmp/other")).toBe("path:/tmp/other");
+    expect(worktreeSelector("", null)).toBeNull();
+  });
+
+  it("keeps already-prefixed workspace selectors single-prefixed", async () => {
+    const { adapter, calls } = launchOrca();
+    const identity = "identity:wt2:local:123e4567-e89b-12d3-a456-426614174000";
+    await adapter.launch({ path: root, workspaceId: identity, agent: "claude", prompt: "the task" });
+    await adapter.launch({ path: root, workspaceId: "folder:folder-1", agent: "claude", prompt: "the task" });
+    await adapter.launch({ path: root, workspaceId: "wt2:local:abc", agent: "claude", prompt: "the task" });
+    expect(selectorOf(calls[0]!)).toEqual(["--worktree", identity]);
+    expect(selectorOf(calls[1]!)).toEqual(["--worktree", "folder:folder-1"]);
+    expect(selectorOf(calls[2]!)).toEqual(["--worktree", "identity:wt2:local:abc"]);
+  });
+
+  it("lists and mails in a workspace whose id already has an identity selector", async () => {
+    const identity = "identity:wt2:local:123e4567-e89b-12d3-a456-426614174000";
+    const listing = new OrcaAdapter(worker);
+    const listCalls: string[][] = [];
+    vi.spyOn(listing, "runCli").mockImplementation((async (args: string[]) => {
+      listCalls.push(args);
+      if (args[0] === "agent" && args[1] === "list") return { agents: [] };
+      return {};
+    }) as never);
+    await listing.probeState("structured-agent-session-old1", root, identity);
+    const list = listCalls.find((args) => args[0] === "agent" && args[1] === "list")!;
+    expect(selectorOf(list)).toEqual(["--worktree", identity]);
+
+    const mailing = new OrcaAdapter(worker);
+    mailing.chatHome = () => root;
+    mailing.chatWorkspaceId = () => identity;
+    const sendCalls: string[][] = [];
+    vi.spyOn(mailing, "runCli").mockImplementation((async (args: string[]) => {
+      sendCalls.push(args);
+      return args[0] === "terminal" && args[1] === "create" ? { terminal: { handle: "term_sender" } } : { ok: true };
+    }) as never);
+    expect(await mailing.mail("chat:session-1", "hello")).toBe(true);
+    const create = sendCalls.find((args) => args[0] === "terminal" && args[1] === "create")!;
+    expect(selectorOf(create)).toEqual(["--worktree", identity]);
   });
 
   it("starts a lead in the focused folder workspace by id and keeps that id on the session", async () => {
