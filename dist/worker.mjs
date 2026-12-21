@@ -9179,6 +9179,15 @@ function launchRefusal(message, code) {
   if (/\b(?:unknown|unsupported|invalid|unavailable) effort\b|effort\b[^.\n]*\b(?:not found|not available|not supported|unavailable)/i.test(message)) return "effort";
   return null;
 }
+var WORKTREE_SELECTOR_PREFIX = /^(?:id|folder|path|name|branch|identity|issue):/;
+function worktreeSelector(workspaceId, path) {
+  if (workspaceId) {
+    if (WORKTREE_SELECTOR_PREFIX.test(workspaceId) || workspaceId === "current" || workspaceId === "active") return workspaceId;
+    if (workspaceId.startsWith("wt2:")) return `identity:${workspaceId}`;
+    return `id:${workspaceId}`;
+  }
+  return path ? `path:${path}` : null;
+}
 function profileFromParent() {
   if (platform() === "win32") return null;
   try {
@@ -9477,7 +9486,7 @@ var OrcaAdapter = class _OrcaAdapter {
     const scope = workspaceId ?? path ?? "";
     const cached2 = this.chatListings.get(scope);
     if (cached2 && Date.now() - cached2.at < 1e4) return cached2.chats;
-    const selector = workspaceId ? `id:${workspaceId}` : path ? `path:${path}` : null;
+    const selector = worktreeSelector(workspaceId, path);
     const chats = this.runCli(["agent", "list", ...selector ? ["--worktree", selector] : []], 15e3).then((result) => {
       const states = /* @__PURE__ */ new Map();
       for (const row of result.agents ?? []) {
@@ -9685,7 +9694,7 @@ ${model ?? ""}`;
     const marker = input.prompt.match(/^\[ensemble:(L[0-9A-F]{8})\](?:\n|$)/);
     const launchId = marker?.[1] ?? null;
     const hookModel = input.agent === "opencode2" && surface === "terminal" && !!launchId;
-    const worktree = input.workspaceId ? `id:${input.workspaceId}` : `path:${input.path}`;
+    const worktree = worktreeSelector(input.workspaceId, input.path) ?? `path:${input.path}`;
     const args = ["agent", "launch", "--agent", input.agent, "--worktree", worktree, "--surface", surface, "--prompt", this.launchPrompt(input.agent, surface, input.prompt, input.openCodeAgent)];
     if (input.model && !hookModel) args.push("--model", input.model);
     if (input.model && input.effort && !hookModel) args.push("--effort", input.effort);
@@ -9794,7 +9803,7 @@ ${model ?? ""}`;
     const key2 = workspaceId ?? path;
     const known = this.senders.get(key2);
     if (known && await this.terminalAlive(known)) return known;
-    const selector = workspaceId ? `id:${workspaceId}` : `path:${path}`;
+    const selector = worktreeSelector(workspaceId, path) ?? `path:${path}`;
     const created = await this.runCli(["terminal", "create", "--worktree", selector, "--title", "Ensemble", "--command", senderCommand()], 6e4);
     this.senders.set(key2, created.terminal.handle);
     return created.terminal.handle;
