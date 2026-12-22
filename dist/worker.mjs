@@ -188,6 +188,15 @@ var CHAT_AGENTS = /* @__PURE__ */ new Set(["claude", "codex", "omp", "grok", "cu
 var TERMINAL_ONLY = /* @__PURE__ */ new Set(["pi"]);
 var SHARED_TOOL_PROCESS_AGENTS = /* @__PURE__ */ new Set(["antigravity", "hermes"]);
 var canChat = (agent) => CHAT_AGENTS.has(agent.trim());
+var AGENT_COMMANDS = {
+  antigravity: "agy",
+  "claude-agent-teams": "claude",
+  cursor: "cursor-agent",
+  dsh: "dsh-tui",
+  kiro: "kiro-cli",
+  "qwen-code": "qwen"
+};
+var agentCommand = (agent) => AGENT_COMMANDS[agent] ?? agent;
 var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode", "dsh"]);
 function surfaceOf(runtime) {
   const agent = runtime.agent.trim();
@@ -1115,7 +1124,7 @@ function confirmsBrief(conversation, after, quote) {
   });
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/util.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -1971,7 +1980,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/core.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -2089,7 +2098,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/errors.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2204,7 +2213,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/parse.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2352,7 +2361,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/regexes.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2410,7 +2419,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/checks.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2730,7 +2739,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/doc.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -2771,14 +2780,14 @@ ${content.join("\n")}
   }
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/versions.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/schemas.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4190,7 +4199,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/memoizer.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4464,7 +4473,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/locales/en.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4589,7 +4598,7 @@ function en_default() {
   };
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/registries.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4637,7 +4646,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/api.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5145,7 +5154,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/to-json-schema.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5675,7 +5684,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/json-schema-processors.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6423,7 +6432,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/errors.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6468,7 +6477,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/parse.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6482,7 +6491,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/schemas.js
+// ../../../../project/orca-ensemble/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -9944,16 +9953,29 @@ var EXAMPLE_ZH_HANT = {
   roles: [{ name: "<角色名稱，小寫英文>", agent: "<agent cli>", model: "<選填的模型 id>", folders: ["<相對路徑>"], instructions: "<這個角色負責什麼>" }],
   candidates: [{ name: "<簡短代號，可留空>", agent: "<agent cli>", model: "<選填的模型 id>", notes: "擅長 / 適合：…\n成本或速度：…\n不要交給它：…" }]
 };
-function plannerPrompt(goal, file, language, known = KNOWN_AGENTS) {
+function agentsStep(installed, language) {
+  const found = installed?.length ? installed : null;
+  const label = (agent, word) => agentCommand(agent) === agent ? agent : `${agent} (${word} \`${agentCommand(agent)}\`)`;
+  if (language === "zh") {
+    if (found) return `1. Orca 检测到本机装了这些 agent CLI，团队文件的 agent 只能用这些 id，不必再自己检查：${found.map((agent) => label(agent, "命令")).join("、")}。`;
+    return `1. 查看本机装了下面哪些 agent CLI，只能用装了的。括号里是它的命令，团队文件的 agent 写前面的 id；按你的 shell 检查命令是否存在（bash 用 \`command -v\`，PowerShell 用 \`Get-Command\`）：${KNOWN_AGENTS.map((agent) => label(agent, "命令")).join("、")}。`;
+  }
+  if (language === "zh-Hant") {
+    if (found) return `1. Orca 偵測到本機安裝了這些 agent CLI，團隊檔案的 agent 只能使用這些 id，不必再自行檢查：${found.map((agent) => label(agent, "指令")).join("、")}。`;
+    return `1. 查看本機安裝了下面哪些 agent CLI，只能使用已安裝的。括號裡是它的指令，團隊檔案的 agent 寫前面的 id；依你的 shell 檢查指令是否存在（bash 用 \`command -v\`，PowerShell 用 \`Get-Command\`）：${KNOWN_AGENTS.map((agent) => label(agent, "指令")).join("、")}。`;
+  }
+  if (found) return `1. Orca found these agent CLIs on this host; a team's \`agent\` may name only these ids, and there is no need to check again: ${found.map((agent) => label(agent, "command")).join(", ")}.`;
+  return `1. Check which of these agent CLIs this host has, and use only those. In parentheses is the command a shell finds, where it differs from the id a team's \`agent\` names; check it the way your shell does (\`command -v\` in bash, \`Get-Command\` in PowerShell): ${KNOWN_AGENTS.map((agent) => label(agent, "command")).join(", ")}.`;
+}
+function plannerPrompt(goal, file, language, installed = null) {
   const given = goal.trim();
-  const agents = known.join(" ");
   if (language === "zh") {
     return [
       "[ensemble] 请为这个项目设计一个智能体团队，并把它写成团队文件。团队由一个协调器带领，成员在协调器的工作区里各自运行在自己的 agent CLI 和模型上。",
       given ? `目标：${given}` : "没有给出目标：请先阅读项目（README、目录结构、主要源码），弄清它是什么、需要哪些工作，再写出目标。",
       "",
       "## 步骤",
-      `1. 用 shell 查看本机装了哪些 agent CLI：\`for a in ${agents}; do command -v $a >/dev/null && echo $a; done\`。只能用装了的。`,
+      agentsStep(installed, language),
       `2. 把团队写成 JSON 文件：${file}（相对当前目录；没有目录就创建）。格式与下面完全一致，键名保持英文：`,
       "```json",
       JSON.stringify(EXAMPLE_ZH, null, 2),
@@ -9974,7 +9996,7 @@ function plannerPrompt(goal, file, language, known = KNOWN_AGENTS) {
       given ? `目標：${given}` : "沒有提供目標：請先閱讀專案（README、目錄結構、主要原始碼），弄清楚它是什麼、需要哪些工作，再寫出目標。",
       "",
       "## 步驟",
-      `1. 用 shell 查看本機安裝了哪些 agent CLI：\`for a in ${agents}; do command -v $a >/dev/null && echo $a; done\`。只能使用已安裝的。`,
+      agentsStep(installed, language),
       `2. 把團隊寫成 JSON 檔案：${file}（相對於目前目錄；資料夾不存在就建立）。格式與下面完全一致，鍵名保持英文：`,
       "```json",
       JSON.stringify(EXAMPLE_ZH_HANT, null, 2),
@@ -9994,7 +10016,7 @@ function plannerPrompt(goal, file, language, known = KNOWN_AGENTS) {
     given ? `Goal: ${given}` : "No goal was given: first read the project (README, layout, main sources) to work out what it is and what work it needs, then write the goal yourself.",
     "",
     "## Steps",
-    `1. Check which agent CLIs are installed: \`for a in ${agents}; do command -v $a >/dev/null && echo $a; done\`. Use only installed ones.`,
+    agentsStep(installed, language),
     `2. Write the team as JSON to ${file} (relative to the current directory; create the folder if needed), in exactly this shape:`,
     "```json",
     JSON.stringify(EXAMPLE, null, 2),
@@ -13345,7 +13367,7 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       let file = `${TEAMS_DIR}/${teamFileName(name2 || "team")}`;
       for (let index = 2; existsSync4(join7(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
       const launchId = newLaunchId();
-      const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents() ?? KNOWN_AGENTS);
+      const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents());
       await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, model, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
       const { terminalId } = await adapter.launch({ path: root, workspaceId, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]
 ${prompt}`, focus: false });
