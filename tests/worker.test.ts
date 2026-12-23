@@ -1489,3 +1489,62 @@ describe("MR B launch hook flags, prompt flags, and TTL", () => {
     expect(store.takeLaunch("L0000B003")).toBeUndefined();
   });
 });
+
+describe("api.state stays under Orca's 1 MB reply cap (#58)", () => {
+  // A worker whose host answers the focused workspace, projects and workspaces like Orca does.
+  const stateApi = () => {
+    const host: OrcaWorker = {
+      ...worker,
+      host: {
+        has: () => true,
+        call: async <T,>(method: string) => {
+          if (method === "workspace.list") return { workspaces: [] } as T;
+          if (method === "project.list") return { projects: [] } as T;
+          if (method === "workspace.readContext") return null as T;
+          if (method === "settings.get") return { settings: {} } as T;
+          return {} as T;
+        },
+      },
+    };
+    return createApi({ adapter: new OrcaAdapter(host), store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+  };
+
+  it("leaves an ended lead's finished run out of state, and session still returns it", async () => {
+    const at = new Date(Date.now() - 60_000).toISOString();
+    await store.setLead({ ...lead("team"), endedAt: at });
+    await store.create({ ...createRun({ id: "run_finished", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "done", rounds: 1, language: "en", now: at }), status: "closed" });
+
+    const state = await stateApi().state();
+    const listed = state.leads.find((entry) => entry.terminalId === "lead1")!;
+    expect(listed.ended).toBe(true);
+    expect(listed.run).toBeNull();
+    expect(listed.runCount).toBe(1);
+    expect((await stateApi().session({ terminalId: "lead1" }))?.run?.id).toBe("run_finished");
+  });
+
+  it("keeps an open session's run in state", async () => {
+    const at = new Date(Date.now() - 60_000).toISOString();
+    await store.setLead(lead("team"));
+    await store.create(createRun({ id: "run_active", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "active", rounds: 1, language: "en", now: at }));
+
+    const state = await stateApi().state();
+    expect(state.leads.find((entry) => entry.terminalId === "lead1")?.run?.id).toBe("run_active");
+  });
+
+  it("stays small with 40 ended sessions that each ran", async () => {
+    const at = Date.parse(new Date(Date.now() - 60_000).toISOString());
+    const long = "x".repeat(600);
+    for (let index = 0; index < 40; index += 1) {
+      const terminalId = `lead_${index}`;
+      const createdAt = new Date(at + index * 1000).toISOString();
+      await store.setLead({ ...lead("team"), terminalId, createdAt, endedAt: createdAt });
+      const run = createRun({ id: `run_${index}`, leadAgentId: terminalId, workspaceId: "w", mode: "team", title: `run ${index}`, rounds: 1, language: "en", now: createdAt });
+      const posts = Array.from({ length: 40 }, (_, seq) => ({ seq: seq + 1, at: createdAt, round: 1, author: "writer", agentId: "term_w", kind: "note" as const, text: long, to: [], files: [] }));
+      await store.create({ ...run, status: "closed", posts });
+    }
+
+    const state = await stateApi().state();
+    expect(state.leads).toHaveLength(40);
+    expect(JSON.stringify(state).length).toBeLessThan(500_000);
+  });
+});

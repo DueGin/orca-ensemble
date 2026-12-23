@@ -52,7 +52,11 @@ function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states
     session: async () => (options.session ? options.session(sessionCalls++) : (options.leads ?? [])[0] ?? null),
     confirmBrief: async () => ({ ok: true, notified: true }),
     setMode: async () => ({ ok: true }),
-    runDetail: async () => (options.members ? { members: options.members[Math.min(detailCalls++, options.members.length - 1)]!.map((member, index) => ({ ...member, title: `m${index}`, retired: false })) } : null),
+    runDetail: async () => {
+      if (!options.members) return null;
+      const members = options.members[Math.min(detailCalls++, options.members.length - 1)]!.map((member, index) => ({ ...member, title: `m${index}`, retired: false }));
+      return { id: "R1", title: "Run", mode: "team", status: "active", round: 1, rounds: 1, reason: "", brief: null, batches: [], tasks: [], members } as never;
+    },
     openReport: async () => ({ ok: true }),
     endSession: async () => ({ ok: true }),
   } as unknown as Api;
@@ -222,6 +226,17 @@ describe("talking to a session", () => {
     expect((await run("projects")).text).toContain("team docs (.agents/teams/docs.team.json) · delegation");
     expect((await run("help")).text).toContain("orca-ensemble start <path>");
     expect((await run("nonsense")).isError).toBe(true);
+  });
+
+  it("reads an ended session's finished run through session, since the state listing leaves it out (#58)", async () => {
+    const finished = { id: "R00000001", title: "Done", mode: "team", status: "closed", round: 1, rounds: 1 } as LeadView["run"];
+    const ended = lead({ ended: true, run: null, runCount: 1 });
+    const { run } = harness({ leads: [ended], session: () => ({ ...ended, run: finished }), members: [[]] });
+    expect((await run("status", "term_abc123")).text).toContain("run R00000001: Done");
+    const report = await run("report", "term_abc123");
+    expect(report.isError).toBe(false);
+    expect(report.text).toContain("Run R1: Run");
+    expect((await run("sessions", "--all")).text).toContain("run R00000001: Done");
   });
 });
 

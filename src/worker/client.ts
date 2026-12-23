@@ -290,7 +290,9 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
     case "sessions": {
       const list = await leads();
       const shown = flags.all ? list : list.filter((entry) => !entry.ended);
-      return ok(shown.length ? shown.flatMap(sessionLines) : ["No team sessions. Start one with `orca-ensemble start <path> <request>`."], { sessions: shown });
+      // `state` leaves an ended session's run out (#58); a full session view names it.
+      const views = await Promise.all(shown.map((entry) => entry.run || !entry.ended || !entry.runCount ? entry : api.session({ terminalId: entry.terminalId }).then((view) => view ?? entry).catch(() => entry)));
+      return ok(views.length ? views.flatMap(sessionLines) : ["No team sessions. Start one with `orca-ensemble start <path> <request>`."], { sessions: views });
     }
 
     case "start": {
@@ -348,8 +350,10 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
     case "status": {
       const found = await lead(words[0]);
       if (typeof found === "string") return fail(found);
+      // `state` leaves an ended session's run out to stay under Orca's 1 MB reply cap (#58).
+      const view = found.run ? found : (await api.session({ terminalId: found.terminalId }).catch(() => null)) ?? found;
       const reply = await deps.lastReply(found.terminalId).catch(() => null);
-      return ok(statusLines(found, reply), { session: found, lastReply: reply });
+      return ok(statusLines(view, reply), { session: view, lastReply: reply });
     }
 
     case "wait": {
@@ -391,7 +395,9 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const given = words[0];
       const list = await leads();
       const found = given ? pickLead(list, given) : pickLead(list, undefined);
-      const runId = typeof found === "string" ? given : found.run?.id;
+      // `state` leaves an ended session's run out (#58); read the session for its run id.
+      const full = typeof found === "string" || found.run ? null : await api.session({ terminalId: found.terminalId }).catch(() => null);
+      const runId = typeof found === "string" ? given : found.run?.id ?? full?.run?.id;
       if (!runId) return fail(typeof found === "string" ? found : "That session has no run yet.");
       const run = await api.runDetail({ runId });
       if (!run) return fail(typeof found === "string" ? found : `No run ${runId}.`);
