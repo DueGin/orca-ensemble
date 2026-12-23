@@ -175,6 +175,19 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
   const here = state.leads.filter((lead) => lead.path === focusedPath && (showEnded || !lead.ended));
   const others = state.leads.filter((lead) => lead.path !== focusedPath && (showEnded || !lead.ended));
   const current = useMemo(() => state.leads.find((lead) => lead.terminalId === selected) ?? here.find((lead) => !lead.ended) ?? here[0] ?? others.find((lead) => !lead.ended) ?? null, [state, selected, here, others]);
+  // `state` leaves an ended session's run out to stay under Orca's 1 MB reply cap (#58); read it with `session` when one
+  // is opened.
+  const endedId = current?.ended && !current.run ? current.terminalId : null;
+  const [loaded, setLoaded] = useState<LeadView | null>(null);
+  useEffect(() => {
+    setLoaded(null);
+    if (!endedId) return;
+    let alive = true;
+    void call("session", { terminalId: endedId }).then((view) => {
+      if (alive && view) setLoaded(view);
+    }, () => undefined);
+    return () => { alive = false; };
+  }, [endedId]);
   if (!current) {
     return (
       <div className="stack">
@@ -183,6 +196,7 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
       </div>
     );
   }
+  const lead: LeadView = loaded && loaded.terminalId === current.terminalId ? { ...current, run: loaded.run } : current;
   const pickable = [...here, ...others];
   return (
     <div className="stack" style={{ "--gap": "12px" } as CSSProperties}>
@@ -195,17 +209,17 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
           ))}
         </select>
       ) : null}
-      <SessionCard lead={current} refresh={refresh} />
-      <BriefCallout lead={current} refresh={refresh} />
-      <Members lead={current} />
-      <RunSection lead={current} />
+      <SessionCard lead={lead} refresh={refresh} />
+      <BriefCallout lead={lead} refresh={refresh} />
+      <Members lead={lead} />
+      <RunSection lead={lead} />
       <div className="sep" />
       <div className="row between">
         <label className="row tiny muted" style={{ "--gap": "6px", cursor: "pointer" } as CSSProperties}>
           <input type="checkbox" checked={showEnded} onChange={(event) => setShowEnded(event.target.checked)} />
           {t("app.showEnded")}
         </label>
-        {current.ended ? null : <Button size="sm" variant="ghost" icon="x" onClick={() => void call("endSession", { terminalId: current.terminalId }).then(refresh)}>{t("app.endSession")}</Button>}
+        {lead.ended ? null : <Button size="sm" variant="ghost" icon="x" onClick={() => void call("endSession", { terminalId: lead.terminalId }).then(refresh)}>{t("app.endSession")}</Button>}
       </div>
     </div>
   );

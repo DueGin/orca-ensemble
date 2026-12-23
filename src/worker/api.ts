@@ -105,9 +105,13 @@ function pendingView(lead: LeadSession): PendingBriefView | null {
 
 const sourceText = (lead: LeadSession) => (lead.source.kind === "file" ? lead.source.file : lead.source.kind === "preset" ? "preset" : "inline");
 
-async function leadView(deps: ApiDeps & { live: (terminalId: string) => string | null }, lead: LeadSession): Promise<LeadView> {
+/**
+ * A lead session as the panel lists it. `light` leaves an ended lead's run out: `state()` lists up to 40 leads and a
+ * run is tens of KB, which grew the reply past Orca's 1 MB cap (#58). The run comes with `session` when it is opened.
+ */
+async function leadView(deps: ApiDeps & { live: (terminalId: string) => string | null }, lead: LeadSession, options: { light?: boolean } = {}): Promise<LeadView> {
   const { team, source } = await teamOfLead(deps.adapter.orca, lead);
-  const run = deps.store.leadRun(lead.terminalId, false);
+  const run = options.light && lead.endedAt ? undefined : deps.store.leadRun(lead.terminalId, false);
   const state = (lead.endedAt ? "ended" : deps.live(lead.terminalId) ?? "unknown") as LeadView["state"];
   const name = baseName(lead.path);
   return {
@@ -213,7 +217,7 @@ export function createApi(deps: ApiDeps) {
     const focusedProject = projectList.find((project) => project.id === focusedRow?.projectId) ?? projectList.find((project) => focusedPath === project.path);
     const agents = focusedId ? await adapter.listAgents(focusedId) : [];
     for (const row of agents) if (row.terminalId && !adapter.agents.has(row.terminalId)) adapter.agents.set(row.terminalId, { ...row, terminalId: row.terminalId, workspaceId: focusedId, at: Date.now() });
-    const leads = await Promise.all(store.leads().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40).map((lead) => leadView({ ...deps, live: liveState }, lead)));
+    const leads = await Promise.all(store.leads().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40).map((lead) => leadView({ ...deps, live: liveState }, lead, { light: true })));
     const inFocus = (lead: LeadView) => (focusedPath ? lead.path === focusedPath : false);
     leads.sort((a, b) => Number(inFocus(b)) - Number(inFocus(a)) || Number(a.ended) - Number(b.ended) || b.createdAt.localeCompare(a.createdAt));
     return {
