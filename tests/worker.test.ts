@@ -1294,6 +1294,55 @@ describe("team members whose turn ends before their work does", () => {
   });
 });
 
+describe("a planner's turn end (#64)", () => {
+  const file = ".agents/teams/dev.team.json";
+  const planner = async (terminalId: string, startedAt: string) => {
+    vi.spyOn(fake, "listWorkspaces").mockResolvedValue([]);
+    await store.setPlanner({ terminalId, root, file, goal: "g", status: "planning", errors: [], startedAt, endedAt: null });
+    fake.agents.set(terminalId, { terminalId, title: null, agent: "claude", state: "working", stateStartedAt: Date.now(), workspaceId: "w", sessionId: "no-transcript", at: Date.now() });
+  };
+  const write = (text: string) => {
+    mkdirSync(join(root, ".agents", "teams"), { recursive: true });
+    writeFileSync(join(root, file), text);
+  };
+  /** The agent goes idle; the waits between the checks pass at once. */
+  const idle = async (terminalId: string) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let over = false;
+      const handled = onAgentStatus({ terminalId, state: "done" }).finally(() => (over = true));
+      while (!over) {
+        await vi.advanceTimersByTimeAsync(1000);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await handled;
+    } finally {
+      vi.useRealTimers();
+    }
+    return store.planner(terminalId)!;
+  };
+  const minuteAgo = () => new Date(Date.now() - 60_000).toISOString();
+
+  it("doesn't fail a planner that reports idle while it starts, and takes the file it writes later", async () => {
+    await planner("term_p1", new Date().toISOString());
+    // Orca can report it working for a moment as it starts, too.
+    await onAgentStatus({ terminalId: "term_p1", state: "working" });
+    expect(await idle("term_p1")).toMatchObject({ status: "planning", errors: [], endedAt: null });
+    write(JSON.stringify(team("delegation")));
+    expect(await idle("term_p1")).toMatchObject({ status: "done", errors: [] });
+  });
+
+  it("still fails one that worked and left no valid file, without a transcript to read", async () => {
+    await planner("term_p2", minuteAgo());
+    expect(await idle("term_p2")).toMatchObject({ status: "planning" });
+    await onAgentStatus({ terminalId: "term_p2", state: "working" });
+    write("{");
+    const job = await idle("term_p2");
+    expect(job.status).toBe("failed");
+    expect(job.errors[0]).toContain("not valid JSON");
+  });
+});
+
 describe("OpenCode 2 launch hook", () => {
   const deps = (): HookDeps => ({ orca: worker, store, pluginRoot: "/plugins/agent-team", socket: "/tmp/s.sock", nodeBin: "/bin/node", settings: async () => ({ directive: true, defaultTeam: "", language: "auto" }), locale: () => "en" });
 

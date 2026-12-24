@@ -180,13 +180,13 @@ var ENV = {
 import { execFile as execFile2, execFileSync } from "node:child_process";
 import { existsSync as existsSync3 } from "node:fs";
 import { homedir as homedir2, platform } from "node:os";
-import { delimiter, dirname, join as join3, posix as posix3, win32 as win323 } from "node:path";
+import { delimiter, dirname, isAbsolute, join as join3, posix as posix3, win32 as win323 } from "node:path";
 
 // src/shared/agents.ts
 var SURFACES = ["chat", "terminal"];
 var CHAT_AGENTS = /* @__PURE__ */ new Set(["claude", "codex", "omp", "grok", "cursor", "kimi", "copilot"]);
 var TERMINAL_ONLY = /* @__PURE__ */ new Set(["pi"]);
-var SHARED_TOOL_PROCESS_AGENTS = /* @__PURE__ */ new Set(["antigravity", "hermes"]);
+var SHARED_TOOL_PROCESS_AGENTS = /* @__PURE__ */ new Set(["hermes"]);
 var canChat = (agent) => CHAT_AGENTS.has(agent.trim());
 var AGENT_COMMANDS = {
   antigravity: "agy",
@@ -197,7 +197,7 @@ var AGENT_COMMANDS = {
   "qwen-code": "qwen"
 };
 var agentCommand = (agent) => AGENT_COMMANDS[agent] ?? agent;
-var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode", "dsh"]);
+var CHAT_OFFERED = /* @__PURE__ */ new Set([...CHAT_AGENTS, "opencode", "antigravity", "dsh"]);
 function surfaceOf(runtime) {
   const agent = runtime.agent.trim();
   if (agent === "opencode2" && runtime.openCodeAgent?.trim()) return "terminal";
@@ -9228,8 +9228,11 @@ var LINUX_LAUNCHER = "orca-ide";
 function cliBeside(execPath, os = platform()) {
   const name2 = orcaCliName(os);
   if (os === "win32") {
-    const cli = join3(dirname(execPath), "resources", "bin", name2);
-    return existsSync3(cli) ? cli : null;
+    const dir = dirname(execPath);
+    const cli = join3(dir, "resources", "bin", name2);
+    if (existsSync3(cli)) return cli;
+    const bundled = join3(dir, "..", "..", "bin", name2);
+    return /[\\/]resources[\\/]runtime[\\/][^\\/]+$/i.test(dir) && existsSync3(bundled) ? bundled : null;
   }
   const marker = ".app/Contents/";
   const at = execPath.indexOf(marker);
@@ -9250,6 +9253,15 @@ function cliMissing(os = platform()) {
   const base = "The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH.";
   if (os !== "linux") return base;
   return `${base} Link Orca's own shim into a folder on PATH, then restart the plugin: ln -sfn ~/.config/orca/linux-orca-cli-shim/orca ~/.local/bin/orca && orca plugin restart duegin.ensemble`;
+}
+function cliInResources(env = process.env, os = platform()) {
+  const resources = env.ORCA_APP_RESOURCES_PATH?.trim();
+  if (!resources || !isAbsolute(resources)) return null;
+  for (const name2 of os === "linux" ? [orcaCliName(os), LINUX_LAUNCHER] : [orcaCliName(os)]) {
+    const cli = join3(resources, "bin", name2);
+    if (existsSync3(cli)) return cli;
+  }
+  return null;
 }
 function cliFromEnv(env = process.env, os = platform()) {
   const name2 = orcaCliName(os);
@@ -9302,7 +9314,7 @@ function deferOpenCodeFocus(agent, surface) {
 var OrcaAdapter = class _OrcaAdapter {
   constructor(orca2) {
     this.orca = orca2;
-    this.cli = cliBeside(process.execPath) ?? cliFromEnv() ?? cliOnPath();
+    this.cli = cliInResources() ?? cliBeside(process.execPath) ?? cliFromEnv() ?? cliOnPath();
     const fromOrca = process.env.ORCA_USER_DATA_PATH || null;
     this.pinned = !!fromOrca;
     this.profile = fromOrca ?? profileFromParent();
@@ -10179,7 +10191,7 @@ function traceTask(was, task, actor, emit, delegation = false) {
 
 // src/worker/collab.ts
 import { readFile as readFile4 } from "node:fs/promises";
-import { isAbsolute, join as join6 } from "node:path";
+import { isAbsolute as isAbsolute2, join as join6 } from "node:path";
 
 // src/worker/orchestra.ts
 var supported = null;
@@ -11080,8 +11092,10 @@ async function memberTurnEnded(terminalId, member) {
   const turn = await turnEnded(terminalId, since);
   if (turn.ended !== null) return { ended: turn.ended, text: turn.text };
   const agent = store.member(terminalId)?.agent;
-  const worked = (seenWorking.get(terminalId) ?? 0) >= since;
-  return { ended: agent !== "claude" && worked && Date.now() - since > 15e3, text: null };
+  return { ended: agent !== "claude" && workedSince(terminalId, since), text: null };
+}
+function workedSince(terminalId, since) {
+  return (seenWorking.get(terminalId) ?? 0) >= since && Date.now() - since > 15e3;
 }
 function closeRunForEndedLead(run, stamp) {
   if (run.status !== "active") return run;
@@ -11577,6 +11591,7 @@ async function finishPlanner(terminalId) {
     const turn = await claudeTurn(job.root, orca().agents.get(terminalId)?.sessionId ?? null);
     if (turn.found && !(turn.ended && turn.endedAt >= since)) continue;
     const parsed = parseTeam(await readFile4(join6(job.root, job.file), "utf8").catch(() => ""));
+    if (!turn.found && !parsed.ok && !workedSince(terminalId, since)) continue;
     await store.setPlanner({ ...job, status: parsed.ok ? "done" : "failed", errors: parsed.ok ? [] : parsed.errors, endedAt: now() });
     if (parsed.ok) {
       const workspaces = await orca().listWorkspaces().catch(() => []);
@@ -12885,7 +12900,7 @@ async function handleShim(request, caller = null) {
   if (request.command.trim().toLowerCase() === "check-team") {
     const given = String(request.input?.file ?? request.input?.text ?? "").trim();
     if (!given) return { isError: true, text: "Usage: agent-team check-team <path to a .team.json file>" };
-    const path = isAbsolute(given) ? given : join6(request.cwd, given);
+    const path = isAbsolute2(given) ? given : join6(request.cwd, given);
     const parsed2 = parseTeam(await readFile4(path, "utf8").catch(() => ""));
     return parsed2.ok ? { isError: false, text: `OK: ${given} is a valid team (${parsed2.team.roles.length} roles, ${parsed2.team.candidates.length} candidates, mode ${parsed2.team.mode}).` } : { isError: true, text: `${given} has problems:
 ${parsed2.errors.map((error2) => `- ${error2}`).join("\n")}` };
