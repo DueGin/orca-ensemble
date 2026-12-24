@@ -40,6 +40,12 @@ Everything the team does is recorded as a **data flow**: who wrote into which pa
 
 ![Visual team editor: collaboration mode cards, agent language, the lead's agent, model and effort, and fixed role cards with folders and instructions](docs/images/team-editor.png)
 
+**Swarm mode workflow** (labels in Chinese): the lead agrees the brief with you, kicks off the entry member, members pass work to each other with `agent-team handoff`, a member reports back with `agent-team report`, and the lead checks the success criteria and sums up:
+
+![Swarm mode workflow: the user and the lead agree the brief, the lead kicks off the entry member, members pass work to each other with agent-team handoff, a member reports back to the lead, and the lead checks the success criteria and gives the summary](social/swarm-workflow.png)
+
+<sub>The editable diagram sources are `social/swarm-workflow.drawio` and `social/swarm-workflow.svg`.</sub>
+
 <sub>Some screenshots show a generated demo run; the Chinese ones below were taken in Orca during real runs.</sub>
 
 ### What you get in Orca
@@ -192,6 +198,12 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
 <img src="docs/images/panel-zh.png" alt="智能体团队面板：会话、协作模式、成员和数据流" width="300">
 <img src="docs/images/team-editor-zh.png" alt="团队编辑器：协作方式卡片、智能体语言、协调器和固定角色" width="520">
 </p>
+
+**蜂群模式工作流程**：协调器与你商定需求简报，把目标交给入口成员，成员之间用 `agent-team handoff` 对等传递工作，成员用 `agent-team report` 把结果交回协调器，协调器核对成功标准并汇总：
+
+![蜂群模式工作流程：用户与协调器商定需求简报，协调器交给入口成员，成员之间用 agent-team handoff 传递工作，成员用 agent-team report 交回结果，协调器核对成功标准后向用户汇报总结](social/swarm-workflow.png)
+
+<sub>可编辑的图源文件：`social/swarm-workflow.drawio`、`social/swarm-workflow.svg`。</sub>
 
 ### 在 Orca 里能看到的
 
