@@ -503,9 +503,13 @@ async function memberTurnEnded(terminalId: string, member: RunMember): Promise<{
   const turn = await turnEnded(terminalId, since);
   if (turn.ended !== null) return { ended: turn.ended, text: turn.text };
   const agent = store.member(terminalId)?.agent;
-  const worked = (seenWorking.get(terminalId) ?? 0) >= since;
   // Claude without a transcript yet: wait for the next event; other agents: idle after work, past a short start.
-  return { ended: agent !== "claude" && worked && Date.now() - since > 15_000, text: null };
+  return { ended: agent !== "claude" && workedSince(terminalId, since), text: null };
+}
+
+/** Whether an agent was seen working since `since`, past a short start: it also reports idle while it starts. */
+function workedSince(terminalId: string, since: number): boolean {
+  return (seenWorking.get(terminalId) ?? 0) >= since && Date.now() - since > 15_000;
 }
 
 function closeRunForEndedLead(run: Run, stamp: string): Run {
@@ -1103,6 +1107,9 @@ async function finishPlanner(terminalId: string): Promise<void> {
     const turn = await claudeTurn(job.root, orca().agents.get(terminalId)?.sessionId ?? null);
     if (turn.found && !(turn.ended && turn.endedAt >= since)) continue;
     const parsed = parseTeam(await readFile(join(job.root, job.file), "utf8").catch(() => ""));
+    // Without a transcript, a missing or broken file says the planner failed only once it has worked: an agent that is
+    // still starting reports idle too, before it has written anything (#64). Its turn's end checks the file again.
+    if (!turn.found && !parsed.ok && !workedSince(terminalId, since)) continue;
     await store.setPlanner({ ...job, status: parsed.ok ? "done" : "failed", errors: parsed.ok ? [] : parsed.errors, endedAt: now() });
     if (parsed.ok) {
       const workspaces = await orca().listWorkspaces().catch(() => []);
