@@ -8,7 +8,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { delimiter, dirname, join, posix, win32 } from "node:path";
+import { delimiter, dirname, isAbsolute, join, posix, win32 } from "node:path";
 import { CHAT_HANDLE_PREFIX, chatHandleFromPaneKey, chatSessionId, isChatHandle, parseOmpModels, parsePiModels, type Surface } from "../shared/agents";
 import { commandLineTooLong, orcaCliName, workspaceParts } from "../shared/paths";
 import { callerIs } from "./caller";
@@ -143,14 +143,18 @@ const LINUX_LAUNCHER = "orca-ide";
 
 /**
  * The `orca` CLI Orca ships beside the worker's executable (macOS: Contents/Resources/bin/orca; Windows:
- * resources\bin\orca.exe beside Orca.exe; a Linux package: resources/bin/orca-ide). On Windows only there: the
- * folders above an install in C:\Program Files include C:\, where any signed-in user can create one.
+ * resources\bin\orca.exe beside Orca.exe; a Linux package: resources/bin/orca-ide). On Windows only there, or from the
+ * runtime Orca ships in the same folder (resources\runtime\<name>\orca-runtime.exe, #60): the folders above an install in
+ * C:\Program Files include C:\, where any signed-in user can create one.
  */
 export function cliBeside(execPath: string, os: NodeJS.Platform = platform()): string | null {
   const name = orcaCliName(os);
   if (os === "win32") {
-    const cli = join(dirname(execPath), "resources", "bin", name);
-    return existsSync(cli) ? cli : null;
+    const dir = dirname(execPath);
+    const cli = join(dir, "resources", "bin", name);
+    if (existsSync(cli)) return cli;
+    const bundled = join(dir, "..", "..", "bin", name);
+    return /[\\/]resources[\\/]runtime[\\/][^\\/]+$/i.test(dir) && existsSync(bundled) ? bundled : null;
   }
   const marker = ".app/Contents/";
   const at = execPath.indexOf(marker);
@@ -174,6 +178,21 @@ export function cliMissing(os: NodeJS.Platform = platform()): string {
   const base = "The orca CLI was not found: it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH.";
   if (os !== "linux") return base;
   return `${base} Link Orca's own shim into a folder on PATH, then restart the plugin: ln -sfn ~/.config/orca/linux-orca-cli-shim/orca ~/.local/bin/orca && orca plugin restart duegin.ensemble`;
+}
+
+/**
+ * The `orca` CLI in the resources folder Orca names in the worker's environment. Since Orca runs plugins on its own
+ * compiled runtime, the worker's executable no longer says where Orca is: the runtime may sit under the resources folder
+ * or in the user's profile. Orca passes ORCA_APP_RESOURCES_PATH to it, and none of its ORCA_CLI_* variables (#60).
+ */
+export function cliInResources(env: NodeJS.ProcessEnv = process.env, os: NodeJS.Platform = platform()): string | null {
+  const resources = env.ORCA_APP_RESOURCES_PATH?.trim();
+  if (!resources || !isAbsolute(resources)) return null;
+  for (const name of os === "linux" ? [orcaCliName(os), LINUX_LAUNCHER] : [orcaCliName(os)]) {
+    const cli = join(resources, "bin", name);
+    if (existsSync(cli)) return cli;
+  }
+  return null;
 }
 
 /**
@@ -283,8 +302,8 @@ export class OrcaAdapter {
   private readonly pinned: boolean;
 
   constructor(readonly orca: OrcaWorker) {
-    // Beside Orca's own executable on macOS and Windows; on Linux, the shim Orca names in this worker's environment.
-    this.cli = cliBeside(process.execPath) ?? cliFromEnv() ?? cliOnPath();
+    // In the resources folder Orca names, else beside its executable; on Linux, the shim Orca names in this worker's environment.
+    this.cli = cliInResources() ?? cliBeside(process.execPath) ?? cliFromEnv() ?? cliOnPath();
     // Orca names its profile folder in every plugin worker's environment; older Orcas leave it to a guess.
     const fromOrca = process.env.ORCA_USER_DATA_PATH || null;
     this.pinned = !!fromOrca;

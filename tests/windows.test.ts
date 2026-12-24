@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runOrca } from "../src/cli/orca-cli";
-import { cliBeside, cliCommand, cliFromEnv, cliMissing, terminalGone, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
+import { cliBeside, cliCommand, cliFromEnv, cliInResources, cliMissing, terminalGone, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
 import { onAgentLaunch, onAgentPrompt, shellQuote, shellWords, takeHookLaunchNote, windowsProgram, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
@@ -57,6 +57,31 @@ describe("finding Orca's CLI", () => {
     ship("bin", "orca.exe");
     ship("resources", "bin", "orca.exe");
     expect(cliBeside(join(install(), "app", "Orca.exe"), "win32")).toBeNull();
+  });
+
+  // Orca runs a plugin's worker on the runtime in its resources folder, which is not beside Orca.exe (#60).
+  it("takes orca.exe from the resources folder that holds the runtime the worker runs on, and from no other place that deep", () => {
+    const cli = ship("resources", "bin", "orca.exe");
+    expect(cliBeside(join(install(), "resources", "runtime", "bun-aot", "orca-runtime.exe"), "win32")).toBe(cli);
+    expect(cliBeside(join(install(), "resources", "other", "bun-aot", "orca-runtime.exe"), "win32")).toBeNull();
+    expect(cliBeside(join(install(), "resources", "runtime", "bun-aot", "1.4.321", "orca-runtime.exe"), "win32")).toBeNull();
+  });
+
+  it("takes the CLI in the resources folder Orca names, wherever the worker's runtime sits (#60)", () => {
+    const resources = join(install(), "resources");
+    expect(cliInResources({ ORCA_APP_RESOURCES_PATH: resources }, "win32")).toBeNull();
+    const exe = ship("resources", "bin", "orca.exe");
+    expect(cliInResources({ ORCA_APP_RESOURCES_PATH: resources }, "win32")).toBe(exe);
+    expect(cliInResources({ ORCA_APP_RESOURCES_PATH: resources }, "darwin")).toBeNull();
+    const launcher = ship("resources", "bin", "orca-ide");
+    expect(cliInResources({ ORCA_APP_RESOURCES_PATH: resources }, "linux")).toBe(launcher);
+    const script = ship("resources", "bin", "orca");
+    expect(cliInResources({ ORCA_APP_RESOURCES_PATH: resources }, "linux")).toBe(script);
+    expect(cliInResources({ ORCA_APP_RESOURCES_PATH: "resources" }, "linux")).toBeNull();
+    expect(cliInResources({}, "win32")).toBeNull();
+    vi.stubEnv("ORCA_APP_RESOURCES_PATH", resources);
+    ship("resources", "bin", orcaCliName());
+    expect(new OrcaAdapter(worker).cliPath).toBe(join(resources, "bin", orcaCliName()));
   });
 
   it("takes the orca script elsewhere, and never a launcher of the other platform", () => {
