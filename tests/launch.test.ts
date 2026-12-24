@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { agentCommand } from "../src/shared/agents";
+import { asCaller } from "../src/worker/caller";
 import { plannerPrompt } from "../src/shared/planner";
 import { OrcaAdapter, launchRefusal, type OrcaWorker } from "../src/worker/adapter";
 import { onAgentLaunch, onAgentPrompt, OPENCODE_HOOK_BUDGET_MS, OPENCODE_WARM_CATALOG_MS, OPENCODE_WARM_START_MS, shellWords, warmOpenCode, type HookDeps } from "../src/worker/hooks";
@@ -568,5 +569,62 @@ describe("the agents a host has", () => {
     expect(agentCommand("antigravity")).toBe("agy");
     expect(agentCommand("claude-agent-teams")).toBe("claude");
     expect(agentCommand("codex")).toBe("codex");
+  });
+});
+
+describe("launch from a sandboxed caller", () => {
+  const lead = "structured-agent-session-claude_lead";
+  const deniedMessage = (code: string) => `Permission denied connecting to Orca (${code}). Orca may be running normally; this command's sandbox or OS permissions block the connection.`;
+
+  function launchSetup() {
+    const adapter = new OrcaAdapter(worker);
+    const pluginCalls: string[][] = [];
+    vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+      pluginCalls.push(args);
+      return { outcome: { kind: "terminal", handle: "term_by_plugin" } };
+    }) as never);
+    return { adapter, pluginCalls };
+  }
+
+  it.each(["EPERM", "EACCES"])("retries from the plugin shell when the caller's shell gets %s", async (code) => {
+    const { adapter, pluginCalls } = launchSetup();
+    const callerCalls: string[][] = [];
+    const caller = {
+      handle: lead,
+      exec: async (args: string[]) => {
+        callerCalls.push(args);
+        throw Object.assign(new Error(deniedMessage(code)), { code });
+      },
+    };
+    const started = await asCaller(caller as never, () => adapter.launch({ path: "/repo", agent: "codex", prompt: "the task", as: lead }));
+    expect(started).toEqual({ terminalId: "term_by_plugin", surface: "terminal", note: null });
+    expect(callerCalls).toHaveLength(1);
+    expect(pluginCalls).toHaveLength(1);
+    expect(pluginCalls[0]).toEqual(callerCalls[0]);
+  });
+
+  it("retries when the denied code appears only in the CLI message", async () => {
+    const { adapter, pluginCalls } = launchSetup();
+    const caller = {
+      handle: lead,
+      exec: async () => {
+        throw new Error(deniedMessage("EPERM"));
+      },
+    };
+    const started = await asCaller(caller as never, () => adapter.launch({ path: "/repo", agent: "codex", prompt: "the task", as: lead }));
+    expect(started.terminalId).toBe("term_by_plugin");
+    expect(pluginCalls).toHaveLength(1);
+  });
+
+  it("does not retry after a launch that may already have reached Orca", async () => {
+    const { adapter, pluginCalls } = launchSetup();
+    const caller = {
+      handle: lead,
+      exec: async () => {
+        throw new Error("orca agent launch timed out in the agent's shell");
+      },
+    };
+    await expect(asCaller(caller as never, () => adapter.launch({ path: "/repo", agent: "codex", prompt: "the task", as: lead }))).rejects.toThrow(/timed out/);
+    expect(pluginCalls).toEqual([]);
   });
 });
