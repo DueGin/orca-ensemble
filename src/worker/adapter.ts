@@ -220,7 +220,11 @@ export function cliFromEnv(env: NodeJS.ProcessEnv = process.env, os: NodeJS.Plat
  */
 export function cliOnPath(env: NodeJS.ProcessEnv = process.env, os: NodeJS.Platform = platform()): string | null {
   if (os === "win32") return null;
-  const name = orcaCliName(os);
+  return onPath(orcaCliName(os), env);
+}
+
+/** A program in one of the folders of `env.PATH`. */
+function onPath(name: string, env: NodeJS.ProcessEnv): string | null {
   for (const dir of (env.PATH ?? "").split(delimiter)) {
     if (!dir) continue;
     const candidate = join(dir, name);
@@ -240,12 +244,14 @@ function windowsVar(env: NodeJS.ProcessEnv, name: string): string | undefined {
 
 /**
  * How the worker runs Orca's CLI, with a small environment of its own aimed at the plugin's Orca profile (none of the
- * worker's ORCA_* variables, which would make the CLI act for someone else): the shell script macOS and Linux ship
- * through bash, the native launcher Windows ships directly, without a console window flashing up for each call.
+ * worker's ORCA_* variables, which would make the CLI act for someone else): the launcher macOS and Linux ship runs
+ * directly through its own shebang (an ELF wrapper on NixOS, `#!/usr/bin/env bash` elsewhere), with the worker's PATH
+ * kept so bash and the CLI's tools are found; the native launcher Windows ships runs directly, without a console window
+ * flashing up for each call.
  */
 export function cliCommand(cli: string, args: string[], profile: string, os: NodeJS.Platform = platform(), env: NodeJS.ProcessEnv = process.env): { file: string; args: string[]; options: { env: NodeJS.ProcessEnv; windowsHide: boolean } } {
   if (os !== "win32") {
-    return { file: "/bin/bash", args: [cli, ...args], options: { env: { HOME: homedir(), PATH: `${posix.dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+    return { file: cli, args, options: { env: { HOME: homedir(), PATH: `${posix.dirname(cli)}:${env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin"}`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
   }
   const kept = Object.fromEntries(Object.entries(env).filter(([key, value]) => value && WINDOWS_ENV.has(key.toUpperCase())));
   const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
@@ -278,7 +284,7 @@ export function senderCommand(os: NodeJS.Platform = platform()): string {
  */
 export function listModelsCommand(agent: "pi" | "omp", os: NodeJS.Platform = platform(), env: NodeJS.ProcessEnv = process.env, line = `${agent} --list-models`): { file: string; args: string[] } {
   if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", line] };
-  const shell = env.SHELL && existsSync(env.SHELL) ? env.SHELL : "/bin/zsh";
+  const shell = (env.SHELL && existsSync(env.SHELL) ? env.SHELL : null) ?? (os === "darwin" ? "/bin/zsh" : onPath("bash", env)) ?? "/bin/sh";
   return { file: shell, args: ["-lc", line] };
 }
 

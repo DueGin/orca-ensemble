@@ -178,11 +178,32 @@ describe("running Orca's CLI", () => {
     expect(run.options.env).toMatchObject({ SYSTEMROOT: "D:\\Win", windir: "D:\\Win", PATH: "C:\\Program Files\\Orca\\resources\\bin;D:\\Win\\System32;D:\\Win" });
   });
 
-  it("runs the orca script through bash on macOS and Linux, as before", () => {
-    const run = cliCommand("/Applications/Orca.app/Contents/Resources/bin/orca", ["status", "--json"], "/Users/me/orca", "darwin", { TMPDIR: "/var/t/" });
-    expect(run.file).toBe("/bin/bash");
-    expect(run.args).toEqual(["/Applications/Orca.app/Contents/Resources/bin/orca", "status", "--json"]);
-    expect(run.options.env).toMatchObject({ PATH: "/Applications/Orca.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: "/var/t/", ORCA_USER_DATA_PATH: "/Users/me/orca" });
+  it("runs the launcher directly on macOS and Linux, keeping the worker's PATH and leaving its other variables out", () => {
+    const cli = "/Applications/Orca.app/Contents/Resources/bin/orca";
+    const run = cliCommand(cli, ["status", "--json"], "/Users/me/orca", "darwin", { TMPDIR: "/var/t/", PATH: "/run/current-system/sw/bin:/usr/bin:/bin", ORCA_TERMINAL_HANDLE: "term_x" });
+    expect(run.file).toBe(cli);
+    expect(run.args).toEqual(["status", "--json"]);
+    expect(run.options).toEqual({
+      windowsHide: true,
+      env: { HOME: expect.any(String), PATH: "/Applications/Orca.app/Contents/Resources/bin:/run/current-system/sw/bin:/usr/bin:/bin", TMPDIR: "/var/t/", ORCA_USER_DATA_PATH: "/Users/me/orca" },
+    });
+
+    const fallback = cliCommand(cli, [], "/Users/me/orca", "linux", { TMPDIR: "/tmp" });
+    expect(fallback.options.env.PATH).toBe("/Applications/Orca.app/Contents/Resources/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+  });
+
+  it("asks for models with SHELL, else zsh on macOS and bash from PATH on Linux, else /bin/sh", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ensemble-shell-"));
+    const bash = join(dir, "bash");
+    writeFileSync(bash, "");
+    try {
+      expect(listModelsCommand("pi", "linux", { SHELL: process.execPath, PATH: dir })).toEqual({ file: process.execPath, args: ["-lc", "pi --list-models"] });
+      expect(listModelsCommand("pi", "linux", { PATH: dir })).toEqual({ file: bash, args: ["-lc", "pi --list-models"] });
+      expect(listModelsCommand("pi", "linux", { SHELL: join(dir, "missing-shell"), PATH: dir })).toEqual({ file: bash, args: ["-lc", "pi --list-models"] });
+      expect(listModelsCommand("pi", "linux", { PATH: join(dir, "empty") })).toEqual({ file: "/bin/sh", args: ["-lc", "pi --list-models"] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("asks pi or omp for its models through cmd on Windows, and a login shell elsewhere", () => {
