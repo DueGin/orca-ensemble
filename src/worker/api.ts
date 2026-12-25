@@ -382,7 +382,7 @@ export function createApi(deps: ApiDeps) {
   async function setMode(input: { terminalId: string; mode: TeamMode }): Promise<{ ok: boolean; error?: string; notified?: boolean }> {
     const lead = store.lead(input.terminalId);
     if (!lead) return { ok: false, error: "That session is gone." };
-    if (lead.locked) return { ok: false, error: inLanguage(lead.language, `This session is locked to ${lead.locked} mode.`, `本会话已锁定为${lead.locked === "team" ? "团队" : "委派"}模式。`, `本工作階段已鎖定為${lead.locked === "team" ? "團隊" : "委派"}模式。`) };
+    if (lead.locked) return { ok: false, error: inLanguage(lead.language, `This session is locked to ${lead.locked} mode.`, `本会话已锁定为${lead.locked === "team" ? "团队" : lead.locked === "swarm" ? "蜂群" : "委派"}模式。`, `本工作階段已鎖定為${lead.locked === "team" ? "團隊" : lead.locked === "swarm" ? "蜂群" : "委派"}模式。`) };
     const { team } = await teamOfLead(orca, lead);
     const next = input.mode === team.mode ? null : input.mode;
     await store.setSessionMode(input.terminalId, next);

@@ -68,7 +68,7 @@ export const CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team
       --team <name|file>          a team file of the project (name or .agents/teams/… path); a preset name works
                                   too when no team file has it. Default: the project's only team, else the
                                   "Default team" setting
-      --mode auto|team|delegation|none   this session's mode (default: the team's)
+      --mode auto|team|delegation|swarm|none   this session's mode (default: the team's)
       --language zh|zh-Hant|en    the agents' language (default: the team's, else Orca's)
       --worktree <name>           run in a new worktree of the project instead of <path> itself
       --wait [seconds]            then wait as \`wait\` does
@@ -78,7 +78,7 @@ export const CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team
                                                  a brief waits for confirmation, or it needs a permission
   ${CLIENT_BIN} say <lead> <message>             Send the lead a message, as the person it works for
   ${CLIENT_BIN} confirm <lead>                   Confirm the brief and task plan waiting in team mode (as the panel's Confirm)
-  ${CLIENT_BIN} mode <lead> <auto|team|delegation|none>   Switch the session's mode (until auto has chosen)
+  ${CLIENT_BIN} mode <lead> <auto|team|delegation|swarm|none>   Switch the session's mode (until auto has chosen)
   ${CLIENT_BIN} report <lead|run> [--open]       The run: brief, tasks, members and their results; --open shows it in Orca
   ${CLIENT_BIN} end <lead>                       End the session and close active runs (agent tabs stay open)
 
