@@ -10,7 +10,7 @@ import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, win32 } from "node:path";
 import { CHAT_HANDLE_PREFIX, chatHandleFromPaneKey, chatSessionId, isChatHandle, parseOmpModels, parsePiModels, type Surface } from "../shared/agents";
-import { commandLineTooLong, orcaCliName, workspaceParts } from "../shared/paths";
+import { commandLineTooLong, connectionDenied, orcaCliName, workspaceParts } from "../shared/paths";
 import { callerIs } from "./caller";
 import { clearLaunchAttempt, setLaunchAttempt, takeAppliedOpenCodeProfile, takeHookHandled, takeHookLaunchNote, warmOpenCode } from "./hooks";
 
@@ -66,6 +66,14 @@ export function launchRefusal(message: string, code?: string): LaunchRefusal | n
   if (/does not support (?:--)?effort/i.test(message)) return "effort";
   if (/\b(?:unknown|unsupported|invalid|unavailable) effort\b|effort\b[^.\n]*\b(?:not found|not available|not supported|unavailable)/i.test(message)) return "effort";
   return null;
+}
+
+/** Whether a launch failed before reaching Orca because the caller's shell may not connect to it. */
+function launchConnectionDenied(error: unknown): boolean {
+  const failure = error as { code?: unknown; message?: unknown } | null | undefined;
+  if (connectionDenied(failure)) return true;
+  const message = typeof failure?.message === "string" ? failure.message : "";
+  return /\b(?:EPERM|EACCES)\b/.test(message) && /connect|permission denied/i.test(message);
 }
 
 const WORKTREE_SELECTOR_PREFIX = /^(?:id|folder|path|name|branch|identity|issue):/;
@@ -614,7 +622,14 @@ export class OrcaAdapter {
   /** A launch's CLI call (as the lead when it is the one calling), with Orca's refusals as LaunchRefused. */
   private async launchCli<T>(args: string[], timeoutMs: number, as?: string | null): Promise<T> {
     try {
-      return await this.cliAs<T>(as, args, timeoutMs);
+      try {
+        return await this.cliAs<T>(as, args, timeoutMs);
+      } catch (error) {
+        const caller = callerIs(as);
+        if (!caller || !launchConnectionDenied(error)) throw error;
+        this.orca.log(`[ensemble] launch for ${caller.handle} was denied Orca access; retrying from the plugin.`);
+        return await this.runCli<T>(args, timeoutMs);
+      }
     } catch (error) {
       const message = (error as Error).message;
       const refused = launchRefusal(message, (error as { code?: string }).code);
