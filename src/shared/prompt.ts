@@ -379,7 +379,7 @@ export function chatNote(bin: string, shim: string | null = null): string {
 }
 
 /** The first message to the entry member of a swarm run: the agreed brief/goal and the handoff protocol. */
-export function swarmKickoffPrompt(run: Run, brief: Brief, roster: readonly RoleNote[], role: RoleNote, header = ""): string {
+export function swarmKickoffPrompt(run: Run, brief: Brief, roster: readonly RoleNote[], role: RoleNote, header = "", entryContext = ""): string {
   return [
     `${PLUGIN_MESSAGE_PREFIX} Swarm run ${run.id} started. The user and the lead agreed this goal:`,
     "",
@@ -388,6 +388,7 @@ export function swarmKickoffPrompt(run: Run, brief: Brief, roster: readonly Role
     "## Members in this swarm",
     ...rosterLines(roster),
     `You are "${role.name}" — the entry member. You receive the goal first.${header ? ` ${header}` : ""}`,
+    ...(entryContext.trim() ? ["", "## Opening context from the lead", entryContext.trim()] : []),
     "",
     "## How the swarm works",
     ...swarmBoardProtocol(run),

@@ -405,7 +405,7 @@ function swarmBoardProtocol(run: Run): string[] {
 }
 
 /** The first message to the entry member of a swarm run: the agreed brief/goal and the handoff protocol. */
-export function swarmKickoffPrompt(run: Run, brief: Brief, roster: readonly RoleNote[], role: RoleNote, header = ""): string {
+export function swarmKickoffPrompt(run: Run, brief: Brief, roster: readonly RoleNote[], role: RoleNote, header = "", entryContext = ""): string {
   return [
     `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id} 已開始。使用者和協調者已議定這份目標：`,
     "",
@@ -414,6 +414,7 @@ export function swarmKickoffPrompt(run: Run, brief: Brief, roster: readonly Role
     "## 本次蜂群的成員",
     ...rosterLines(roster),
     `你是「${role.name}」。入口成員，第一個接到目標。${header}`,
+    ...(entryContext.trim() ? ["", "## 協調者的開場說明", entryContext.trim()] : []),
     "",
     "## 蜂群如何運作",
     ...swarmBoardProtocol(run),

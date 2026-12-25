@@ -635,6 +635,61 @@ describe("swarm mode through agent-team", () => {
     expect(store.pendingBrief("lead1")).toBeNull();
   });
 
+  it("starts a swarm from an auto-approved brief when the entry role is given", async () => {
+    await store.setLead({ ...lead("auto"), team: { ...team("auto"), autoApprove: true } });
+    const recorded = await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "Write notes", role: "writer" }, { title: "Check notes", role: "checker" }],
+      entryRole: "writer",
+      entryContext: "Focus on notes/a.txt",
+    });
+    expect(recorded.isError).toBe(false);
+    expect(recorded.text).toMatch(/Swarm run \S+ "Docs" started/);
+    const run = store.leadRun("lead1", true)!;
+    expect(run.mode).toBe("swarm");
+    expect(store.lead("lead1")!.locked).toBe("swarm");
+    // The entry member gets the opening context and every role of the brief, so it knows whom it can hand off to.
+    const entry = run.members[0]!;
+    const launch = fake.launched.find((item) => item.terminalId === entry.agentId)!;
+    expect(launch.prompt).toContain("Focus on notes/a.txt");
+    const roster = launch.prompt.split("## Members in this swarm")[1]!.split("You are")[0]!;
+    expect(roster).toContain("writer");
+    expect(roster).toContain("checker");
+  });
+
+  it("refuses a handoff to yourself", async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", { brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] }, tasks: [{ title: "Write notes", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    expect((await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" })).isError).toBe(false);
+    const run = store.leadRun("lead1", true)!;
+    const entry = run.members[0]!;
+    const refused = await shim(entry.agentId, "handoff", { to: "writer", context: "over to me" });
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain("yourself");
+    expect(store.get(run.id)!.handoffs.map((handoff) => handoff.kind)).toEqual(["goal"]);
+  });
+
+  it("hands a task the sender is doing, and its file claims, to the receiver", async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", { brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] }, tasks: [{ title: "Write notes", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    expect((await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" })).isError).toBe(false);
+    const runId = store.leadRun("lead1", true)!.id;
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    const at = new Date().toISOString();
+    await store.mutate(runId, (current) => {
+      const added = addTasks(current, [{ title: "Write notes", detail: "", role: "writer", after: [], files: ["notes/a.txt"] }], "lead", at).run;
+      return { ...claimTask(added, entry.agentId, "T1", at).run, claims: [{ role: "writer", agentId: entry.agentId, path: "notes/a.txt", at }] };
+    });
+    const passed = await shim(entry.agentId, "handoff", { to: "checker", context: "notes are written", taskId: "T1" });
+    expect(passed.isError).toBe(false);
+    const after = store.get(runId)!;
+    const checker = after.members.find((member) => member.role === "checker")!;
+    expect(after.tasks.find((task) => task.id === "T1")).toMatchObject({ owner: checker.agentId, ownerTitle: checker.title, state: "doing" });
+    expect(after.claims.map((claim) => [claim.role, claim.agentId, claim.path])).toEqual([["checker", checker.agentId, "notes/a.txt"]]);
+  });
+
   it("refuses swarm tools in a session set to none, and locks an auto session to swarm on its first run", async () => {
     await store.setLead(lead("none"));
     await shim("lead1", "brief", { brief: { title: "Docs", goal: "g", requirements: ["r"], acceptance: ["a"] }, tasks: [{ title: "t", role: "writer" }] });
