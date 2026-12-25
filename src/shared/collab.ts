@@ -1011,7 +1011,7 @@ const WORDS = {
     memberState: { working: "working", done: "finished", attention: "needs attention", failed: "failed" } as Record<MemberState, string>,
     runState: { closed: "closed", finished: "finished", progress: "in progress" },
     run: (id: string, mode: string, pattern: string, title: string) => `Run ${id} (${mode} mode, ${pattern}) "${title}"`,
-    roundOf: (round: number, rounds: number) => `round ${round} of ${rounds}`, batch: (round: number) => `batch ${round}`,
+    roundOf: (round: number, rounds: number) => `round ${round} of ${rounds}`, batch: (round: number) => `batch ${round}`, handoffs: (count: number) => `${count} handoffs`,
     task: "task", claims: "Claims", noMembers: "no members yet", board: (count: number, unread: number) => `Board: ${count} posts, ${unread} unread.`,
     mode: { team: "team", delegation: "delegation", swarm: "swarm" } as Record<CollabMode, string>,
     colon: ": ", comma: ", ", paren: (text: string) => ` (${text})`,
@@ -1029,7 +1029,7 @@ const WORDS = {
     memberState: { working: "进行中", done: "已完成", attention: "需处理", failed: "失败" } as Record<MemberState, string>,
     runState: { closed: "已结束", finished: "已完成", progress: "进行中" },
     run: (id: string, mode: string, pattern: string, title: string) => `运行 ${id}（${mode}模式，${pattern}）「${title}」`,
-    roundOf: (round: number, rounds: number) => `第 ${round}/${rounds} 轮`, batch: (round: number) => `第 ${round} 批`,
+    roundOf: (round: number, rounds: number) => `第 ${round}/${rounds} 轮`, batch: (round: number) => `第 ${round} 批`, handoffs: (count: number) => `${count} 次交接`,
     task: "任务", claims: "已认领", noMembers: "还没有成员", board: (count: number, unread: number) => `黑板：${count} 条帖子，${unread} 条未读。`,
     mode: { team: "团队", delegation: "委派", swarm: "蜂群" } as Record<CollabMode, string>,
     colon: "：", comma: "，", paren: (text: string) => `（${text}）`,
@@ -1047,9 +1047,9 @@ const WORDS = {
     memberState: { working: "進行中", done: "已完成", attention: "需處理", failed: "失敗" } as Record<MemberState, string>,
     runState: { closed: "已結束", finished: "已完成", progress: "進行中" },
     run: (id: string, mode: string, pattern: string, title: string) => `執行 ${id}（${mode}模式，${pattern}）「${title}」`,
-    roundOf: (round: number, rounds: number) => `第 ${round}/${rounds} 輪`, batch: (round: number) => `第 ${round} 批`,
+    roundOf: (round: number, rounds: number) => `第 ${round}/${rounds} 輪`, batch: (round: number) => `第 ${round} 批`, handoffs: (count: number) => `${count} 次交接`,
     task: "任務", claims: "已認領", noMembers: "還沒有成員", board: (count: number, unread: number) => `黑板：${count} 則貼文，${unread} 則未讀。`,
-    mode: { team: "團隊", delegation: "委派" } as Record<CollabMode, string>,
+    mode: { team: "團隊", delegation: "委派", swarm: "蜂群" } as Record<CollabMode, string>,
     colon: "：", comma: "，", paren: (text: string) => `（${text}）`,
     shortened: (readOne: string) => `（以上結果和計畫有刪節。讀取單一任務全文：${readOne}。）`,
     detail: { role: "角色", owner: "負責人", after: "依賴", addedBy: "建立者", updated: "更新於", detail: "說明", result: "結果", plan: "計畫", leadSaid: "協調者", sentBack: "被退回", waiting: "等待中" },
@@ -1160,7 +1160,7 @@ export function runSummary(run: Run, readOne?: string): string {
   const lang = run.language ?? "en";
   const w = WORDS[lang];
   const state = run.status === "closed" ? w.runState.closed : runFinished(run) ? w.runState.finished : w.runState.progress;
-  const head = `${w.run(run.id, w.mode[run.mode], MODE_SPECS[run.mode].pattern, run.title)} · ${state} · ${run.mode === "team" ? w.roundOf(run.round, run.rounds) : run.mode === "swarm" ? `${run.handoffs.length} handoffs` : w.batch(run.round)}`;
+  const head = `${w.run(run.id, w.mode[run.mode], MODE_SPECS[run.mode].pattern, run.title)} · ${state} · ${run.mode === "team" ? w.roundOf(run.round, run.rounds) : run.mode === "swarm" ? w.handoffs(run.handoffs.length) : w.batch(run.round)}`;
   const members = run.members.map((member) => `- ${memberName(member, isChinese(lang))}: ${w.memberState[member.state]}${member.task ? ` · ${w.task}: ${excerpt(member.task, 120)}` : ""}`);
   const claims = run.claims.length ? [`${w.claims}:`, ...run.claims.map((claim) => `- ${claim.role}: ${claim.path || "."}`)] : [];
   return [head, ...(members.length ? members : [`- ${w.noMembers}`]), ...claims, run.tasks.length ? taskBoardText(run, lang, readOne) : "", (run.mode === "team" || run.mode === "swarm") ? w.board(run.posts.length, run.posts.filter((post) => post.seq > run.leadReadSeq).length) : ""].filter(Boolean).join("\n");

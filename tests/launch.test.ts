@@ -540,6 +540,12 @@ describe("the agents a host has", () => {
     expect(await adapter.installedAgents()).toBeNull();
   });
 
+  it("tells the planner about swarm mode, so a team file can name it", () => {
+    expect(plannerPrompt("goal", "team.json", "en", null)).toContain('"swarm" (MA-01: members hand the work to each other');
+    expect(plannerPrompt("goal", "team.json", "zh", null)).toContain('"swarm"（蜂群，MA-01：');
+    expect(plannerPrompt("goal", "team.json", "zh-Hant", null)).toContain('"swarm"（蜂群，MA-01：');
+  });
+
   // The planner used to look each id up as a command (`command -v antigravity`), in bash syntax: antigravity runs as
   // `agy`, and on Windows the planner's shell is PowerShell, so it always reported antigravity as not installed.
   it("gives the planner the host's agents as Orca found them, so it does not look them up again", () => {
