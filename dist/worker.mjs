@@ -354,6 +354,7 @@ __export(prompt_exports, {
   roleHeader: () => roleHeader,
   stalledLine: () => stalledLine,
   swarmKickoffPrompt: () => swarmKickoffPrompt,
+  swarmReminderPrompt: () => swarmReminderPrompt,
   taskReminderPrompt: () => taskReminderPrompt,
   teamChangedMessage: () => teamChangedMessage,
   teamKickoffPrompt: () => teamKickoffPrompt,
@@ -530,7 +531,18 @@ function heldTasks(run, agentId) {
 }
 function owingMembers(run) {
   if (run.mode !== "team" && run.mode !== "swarm" || run.status !== "active") return [];
-  return run.members.filter((member) => member.state === "done" && !member.retired && (member.roundOwed === run.round || heldTasks(run, member.agentId).length > 0 && member.reminders < MAX_REMINDERS)).map((member) => member.agentId);
+  return run.members.filter((member) => member.state === "done" && !member.retired && (member.roundOwed === run.round || (heldTasks(run, member.agentId).length > 0 || owedHandoffs(run, member.agentId).length > 0) && member.reminders < MAX_REMINDERS)).map((member) => member.agentId);
+}
+function owedHandoffs(run, agentId) {
+  if (run.mode !== "swarm") return [];
+  return openHandoffs(run).filter((handoff2) => handoff2.to === agentId);
+}
+function stalledHandoffs(run) {
+  if (run.mode !== "swarm") return [];
+  return openHandoffs(run).filter((handoff2) => {
+    const member = memberOf(run, handoff2.to);
+    return member !== void 0 && member.state === "done" && !member.retired && member.reminders >= MAX_REMINDERS;
+  });
 }
 function stalledTasks(run) {
   if (run.mode !== "team" && run.mode !== "swarm") return [];
@@ -565,6 +577,11 @@ function nextStep(run) {
     if (pending.length) return { kind: "deliver-handoff", handoffSeqs: pending.map((h) => h.seq) };
     const remind = owingMembers(run);
     if (remind.length) return { kind: "remind", agentIds: remind };
+    if (tell) return tell;
+    if (!roundComplete(run)) return { kind: "none" };
+    if (run.notifiedRound >= run.round) return { kind: "none" };
+    if (runFinished(run)) return run.members.some((member) => !member.collected) ? { kind: "notify-lead" } : { kind: "none" };
+    return stalledHandoffs(run).length ? { kind: "notify-lead" } : { kind: "none" };
   }
   if (tell) return tell;
   if (!roundComplete(run)) return { kind: "none" };
@@ -7793,7 +7810,25 @@ function taskReminderPrompt(run, tasks) {
     `- Still on it, or waiting for something (an answer, a background command): say what in one line and end your turn. The task stays yours.`
   ].join("\n");
 }
+function swarmReminderPrompt(run, handoffs) {
+  const first = handoffs[0];
+  const from = run.members.find((member) => member.agentId === first.from)?.title ?? first.from;
+  const what = handoffs.length === 1 ? `the work ${from} handed you` : `the ${handoffs.length} handoffs still waiting on you (latest from ${from})`;
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} Swarm run ${run.id}: your turn ended while you still hold ${what}.`,
+    first.context.trim() ? `## What they did and what is left
+${first.context.trim()}` : "",
+    "",
+    `- Continue it. When you are done: if someone else should carry on, pass it with \`${M.handoff}\` and your progress notes; if the goal is fully met, return your result to the lead with \`${M.report}\` and end your turn.`,
+    `- Still on it, or waiting for something (an answer, a background command): say what in one line and end your turn. The work stays yours.`
+  ].filter((line, index) => line !== "" || index > 0).join("\n");
+}
 function stalledLine(run) {
+  const handoffs = stalledHandoffs(run);
+  if (handoffs.length) {
+    const list2 = handoffs.map((handoff2) => `H${handoff2.seq} (${run.members.find((member) => member.agentId === handoff2.to)?.title ?? handoff2.to})`).join(", ");
+    return handoffs.length === 1 ? `${list2} is still open, held by a member that stopped without handing the work on or reporting back: wake the member with \`${T.send}\`, or close the run (\`${T.close}\`) and report to the user.` : `${list2} are still open, held by members that stopped without handing the work on or reporting back: wake the members with \`${T.send}\`, or close the run (\`${T.close}\`) and report to the user.`;
+  }
   const stalled = stalledTasks(run);
   if (!stalled.length) return "";
   const list = stalled.map((task) => `${task.id} (${task.ownerTitle ?? "?"})`).join(", ");
@@ -7830,6 +7865,10 @@ function leadNoticePrompt(run) {
     return `${PLUGIN_MESSAGE_PREFIX} Team run ${run.id} "${run.title}" finished round ${run.round} of ${run.rounds}${open2 ? ` with ${open2} task${open2 === 1 ? "" : "s"} still open` : ""}.${stalled ? ` ${stalled}` : ""} Run \`${T.wait}\` (it returns at once) and \`${T.board}\` to read the board, check the done tasks against the brief's acceptance criteria, send back what misses them (\`${T.tasks}\`), and report to the user.`;
   }
   if (run.mode === "swarm") {
+    if (!runFinished(run)) {
+      const stalled = stalledLine(run);
+      return `${PLUGIN_MESSAGE_PREFIX} Swarm run ${run.id} "${run.title}" is not finished.${stalled ? ` ${stalled}` : ""} Run \`${T.wait}\` (it returns at once) to see the results so far, then report to the user.`;
+    }
     return `${PLUGIN_MESSAGE_PREFIX} Swarm run ${run.id} "${run.title}": all members have reported back. Run \`${T.wait}\` (it returns at once) to collect their results, check every success criterion, then report to the user. Your reply is recorded as the swarm's summary.`;
   }
   return `${PLUGIN_MESSAGE_PREFIX} Delegation run ${run.id} "${run.title}": every member has finished. Run \`${T.wait}\` (it returns at once) to collect their results, then report to the user.`;
@@ -7921,6 +7960,7 @@ __export(prompt_zh_exports, {
   roleHeader: () => roleHeader2,
   stalledLine: () => stalledLine2,
   swarmKickoffPrompt: () => swarmKickoffPrompt2,
+  swarmReminderPrompt: () => swarmReminderPrompt2,
   taskReminderPrompt: () => taskReminderPrompt2,
   teamChangedMessage: () => teamChangedMessage2,
   teamKickoffPrompt: () => teamKickoffPrompt2,
@@ -8174,7 +8214,25 @@ function taskReminderPrompt2(run, tasks) {
     `- 还在做，或在等什么（别人的答复、后台命令）：用一句话说明在等什么，然后结束回合。任务仍归你。`
   ].join("\n");
 }
+function swarmReminderPrompt2(run, handoffs) {
+  const first = handoffs[0];
+  const from = run.members.find((member) => member.agentId === first.from)?.title ?? first.from;
+  const what = handoffs.length === 1 ? ` ${from} 交给你的工作` : ` ${handoffs.length} 个仍等你的交接（最新来自 ${from}）`;
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} 蜂群运行 ${run.id}：你的回合结束了，但你手上还有${what}。`,
+    first.context.trim() ? `## 交接内容
+${first.context.trim()}` : "",
+    "",
+    `- 继续完成它。做完后：如果该由别人接着做，用 \`${M2.handoff}\` 把进展交给对方；如果目标已经达成，用 \`${M2.report}\` 把结果交回协调器并结束你的回合。`,
+    `- 还在做，或在等什么（别人的答复、后台命令）：用一句话说明在等什么，然后结束你的回合。工作仍归你。`
+  ].filter((line, index) => line !== "" || index > 0).join("\n");
+}
 function stalledLine2(run) {
+  const handoffs = stalledHandoffs(run);
+  if (handoffs.length) {
+    const list = handoffs.map((handoff2) => `H${handoff2.seq}（${run.members.find((member) => member.agentId === handoff2.to)?.title ?? handoff2.to}）`).join("、");
+    return `${list}仍未关闭，负责的成员停下时没有把工作交出去或交回结果：用 \`${T2.send}\` 叫醒该成员，或结束运行（\`${T2.close}\`）并向用户汇报。`;
+  }
   const stalled = stalledTasks(run);
   if (!stalled.length) return "";
   return `${stalled.map((task) => `${task.id}（${task.ownerTitle ?? "?"}）`).join("、")}的负责人停下时没有完成任务：用 \`${T2.send}\` 叫醒负责人，或把任务收回（\`${T2.tasks}\`，state "todo"，再用 role 改派给别的角色）。`;
@@ -8211,6 +8269,10 @@ function leadNoticePrompt2(run) {
     return `${PLUGIN_MESSAGE_PREFIX} 团队运行 ${run.id}「${run.title}」的第 ${run.round}/${run.rounds} 轮已结束${open2 ? `，还有 ${open2} 个任务未完成` : ""}。${stalled}运行 \`${T2.wait}\`（会立即返回）和 \`${T2.board}\` 阅读黑板，对照需求简报的验收标准检查已完成的任务，把未达标的打回（\`${T2.tasks}\`），然后用简体中文向用户汇报。`;
   }
   if (run.mode === "swarm") {
+    if (!runFinished(run)) {
+      const stalled = stalledLine2(run);
+      return `${PLUGIN_MESSAGE_PREFIX} 蜂群运行 ${run.id}「${run.title}」尚未结束。${stalled}运行 \`${T2.wait}\`（会立即返回）查看目前的结果，然后用简体中文向用户汇报。`;
+    }
     return `${PLUGIN_MESSAGE_PREFIX} 蜂群运行 ${run.id}「${run.title}」：所有成员都已把结果交回。运行 \`${T2.wait}\`（会立即返回）收集结果，逐条检查成功标准，然后用简体中文向用户汇报。你的回复会记录为这次蜂群运行的总结。`;
   }
   return `${PLUGIN_MESSAGE_PREFIX} 委派运行 ${run.id}「${run.title}」：所有成员都已完成。运行 \`${T2.wait}\`（会立即返回）收集他们的结果，然后用简体中文向用户汇报。`;
@@ -8304,6 +8366,7 @@ __export(prompt_zh_hant_exports, {
   roleHeader: () => roleHeader3,
   stalledLine: () => stalledLine3,
   swarmKickoffPrompt: () => swarmKickoffPrompt3,
+  swarmReminderPrompt: () => swarmReminderPrompt3,
   taskReminderPrompt: () => taskReminderPrompt3,
   teamChangedMessage: () => teamChangedMessage3,
   teamKickoffPrompt: () => teamKickoffPrompt3,
@@ -8557,7 +8620,25 @@ function taskReminderPrompt3(run, tasks) {
     `- 還在做，或在等什麼（別人的答覆、背景指令）：用一句話說明在等什麼，然後結束回合。任務仍歸你。`
   ].join("\n");
 }
+function swarmReminderPrompt3(run, handoffs) {
+  const first = handoffs[0];
+  const from = run.members.find((member) => member.agentId === first.from)?.title ?? first.from;
+  const what = handoffs.length === 1 ? ` ${from} 交給你的工作` : ` ${handoffs.length} 個仍等你的交接（最新來自 ${from}）`;
+  return [
+    `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id}：你的回合結束了，但你手上還有${what}。`,
+    first.context.trim() ? `## 交接內容
+${first.context.trim()}` : "",
+    "",
+    `- 繼續完成它。做完後：如果該由別人接著做，用 \`${M3.handoff}\` 把進度交給對方；如果目標已經達成，用 \`${M3.report}\` 把結果交回協調者並結束你的回合。`,
+    `- 還在做，或在等什麼（別人的答覆、背景指令）：用一句話說明在等什麼，然後結束你的回合。工作仍歸你。`
+  ].filter((line, index) => line !== "" || index > 0).join("\n");
+}
 function stalledLine3(run) {
+  const handoffs = stalledHandoffs(run);
+  if (handoffs.length) {
+    const list = handoffs.map((handoff2) => `H${handoff2.seq}（${run.members.find((member) => member.agentId === handoff2.to)?.title ?? handoff2.to}）`).join("、");
+    return `${list}仍未關閉，負責的成員停下時沒有把工作交出去或交回結果：用 \`${T3.send}\` 喚醒該成員，或結束執行（\`${T3.close}\`）並向使用者回報。`;
+  }
   const stalled = stalledTasks(run);
   if (!stalled.length) return "";
   return `${stalled.map((task) => `${task.id}（${task.ownerTitle ?? "?"}）`).join("、")}的負責人停下時沒有完成任務：用 \`${T3.send}\` 喚醒負責人，或把任務收回（\`${T3.tasks}\`，state "todo"，再用 role 改派給別的角色）。`;
@@ -8594,6 +8675,10 @@ function leadNoticePrompt3(run) {
     return `${PLUGIN_MESSAGE_PREFIX} 團隊執行 ${run.id}「${run.title}」的第 ${run.round}/${run.rounds} 輪已結束${open2 ? `，還有 ${open2} 個任務未完成` : ""}。${stalled}執行 \`${T3.wait}\`（會立即回傳）和 \`${T3.board}\` 閱讀黑板，對照需求簡報的驗收標準檢查已完成的任務，把未達標的退回（\`${T3.tasks}\`），然後用繁體中文向使用者回報。`;
   }
   if (run.mode === "swarm") {
+    if (!runFinished(run)) {
+      const stalled = stalledLine3(run);
+      return `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id}「${run.title}」尚未結束。${stalled}執行 \`${T3.wait}\`（會立即回傳）查看目前的結果，然後用繁體中文向使用者回報。`;
+    }
     return `${PLUGIN_MESSAGE_PREFIX} 蜂群執行 ${run.id}「${run.title}」：所有成員都已把結果交回。執行 \`${T3.wait}\`（會立即回傳）收集結果，逐條檢查成功標準，然後用繁體中文向使用者回報。你的回覆會記錄為這次蜂群執行的總結。`;
   }
   return `${PLUGIN_MESSAGE_PREFIX} 委派執行 ${run.id}「${run.title}」：所有成員都已完成。執行 \`${T3.wait}\`（會立即回傳）收集他們的結果，然後用繁體中文向使用者回報。`;
@@ -11407,11 +11492,13 @@ async function moveAlong(runId, depth) {
     for (const entry of taken.owed) {
       const member = memberOf(taken.run, entry.agentId);
       const tasks = entry.taskIds.map((id) => taskOf(taken.run, id)).filter((task) => !!task);
-      if (!member || !entry.round && !tasks.length) continue;
-      const text2 = entry.round ? prompts.teamRoundPrompt(taken.run, member.readSeq) : prompts.taskReminderPrompt(taken.run, tasks);
+      const handoffs = taken.run.mode === "swarm" ? owedHandoffs(taken.run, entry.agentId) : [];
+      if (!member || !entry.round && !tasks.length && !handoffs.length) continue;
+      const text2 = entry.round ? prompts.teamRoundPrompt(taken.run, member.readSeq) : handoffs.length ? prompts.swarmReminderPrompt(taken.run, handoffs) : prompts.taskReminderPrompt(taken.run, tasks);
       const sent2 = await sendWhenIdle(entry.agentId, text2).catch(() => false);
       if (sent2) {
-        await store.log(runId, entry.round ? [] : tasks.map((task) => ({ component: "tasks", action: "notify", direction: "out", from: "plugin", to: [entry.agentId], subject: task.id, note: "" })));
+        const logged = entry.round ? [] : handoffs.length ? handoffs.map((handoff2) => ({ component: "handoffs", action: "notify", direction: "out", from: "plugin", to: [entry.agentId], subject: `H${handoff2.seq}`, note: "" })) : tasks.map((task) => ({ component: "tasks", action: "notify", direction: "out", from: "plugin", to: [entry.agentId], subject: task.id, note: "" }));
+        await store.log(runId, logged);
         continue;
       }
       await notReached(runId, entry.agentId, entry.dispatchedAt, { round: entry.round, reminded: !entry.round });
@@ -11448,7 +11535,7 @@ async function moveAlong(runId, depth) {
         deliveredAny = true;
         await store.mutate(runId, (current) => {
           const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec.name, agentId, title: startedTitle ?? spec.name, task: "" }, now());
-          const woken = updateMember(withMember, agentId, { state: "working", collected: false, dispatchedAt: now() }, now());
+          const woken = updateMember(withMember, agentId, { state: "working", collected: false, dispatchedAt: now(), reminders: 0 }, now());
           return resolveHandoff(woken, seq, agentId, now());
         });
         await store.log(runId, [{ component: "handoffs", action: "handoff", direction: "out", from: "plugin", to: [agentId], subject: `H${seq}`, note: "" }]);
@@ -11459,7 +11546,7 @@ async function moveAlong(runId, depth) {
   }
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
   if (!sent) await store.mutate(runId, (current) => current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current);
-  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : run.mode === "swarm" ? "handoffs" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : run.mode === "swarm" ? "all results returned" : `batch ${taken.round}`, note: "" }]);
+  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : run.mode === "swarm" ? "handoffs" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : run.mode === "swarm" ? runFinished(run) ? "all results returned" : "not finished" : `batch ${taken.round}`, note: "" }]);
 }
 async function notReached(runId, agentId, dispatchedAt, missed) {
   const run = store.get(runId);
@@ -12533,7 +12620,7 @@ ${stalled}` : "") : run.mode === "swarm" ? tr("Every member has reported back. C
         `No member is working: the plugin could not start a member for ${unstaffed.map((failure2) => `${failure2.role} (${failure2.message})`).join("; ")}. It tries again every 30 seconds. Remove the cause, or give the tasks to another role (${L.tasks}), and tell the user if it needs them.`,
         `没有成员在工作：插件无法为 ${unstaffed.map((failure2) => `${failure2.role}（${failure2.message}）`).join("；")} 启动成员，每 30 秒会重试一次。请排除原因，或把任务交给别的角色（${L.tasks}）；需要用户处理时告诉用户。`,
         `沒有成員在工作：外掛無法為 ${unstaffed.map((failure2) => `${failure2.role}（${failure2.message}）`).join("；")} 啟動成員，每 30 秒會重試一次。請排除原因，或把任務交給別的角色（${L.tasks}）；需要使用者處理時告訴使用者。`
-      ) : tr(`Members are still working. ${endTurn}`, `成员还在工作。${endTurn}`, `成員還在工作。${endTurn}`);
+      ) : run.mode === "swarm" && stalled ? tr(`The swarm run is not finished. ${stalled} ${endTurn}`, `蜂群运行尚未结束。${stalled}${endTurn}`, `蜂群執行尚未結束。${stalled}${endTurn}`) : tr(`Members are still working. ${endTurn}`, `成员还在工作。${endTurn}`, `成員還在工作。${endTurn}`);
       return leadMail(agent.id, ok(`${head}
 
 ${text2}`, { runId: run.id, final, members: run.members.map(({ role, title, state }) => ({ role, title, state })) }));
@@ -12936,7 +13023,7 @@ ${tr("Claimed paths", "已认领的路径", "已認領的路徑")}: ${run.claims
         const { run: withHandoff, handoff: handoff2 } = addHandoff(withMember, { at: now(), from: agent.id, to: receiver?.agentId ?? spec.name, taskId: taskId ?? null, kind: "pass", context: excerpt(context, 2e3) }, now());
         const moved = taskId && receiver ? handOverTask(withHandoff, taskOf(withHandoff, taskId), agent.id, receiver, now()) : withHandoff;
         if (!delivered || !receiver) return moved;
-        const woken = updateMember(moved, receiver.agentId, { state: "working", collected: false, dispatchedAt: now() }, now());
+        const woken = updateMember(moved, receiver.agentId, { state: "working", collected: false, dispatchedAt: now(), reminders: 0 }, now());
         return markHandoffDelivered(woken, handoff2.seq, now());
       });
       await advance(run.id);
