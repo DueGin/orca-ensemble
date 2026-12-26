@@ -838,6 +838,7 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
   const run = store.get(runId)!;
   if (taken.kind === "handoff") {
     const P = promptsFor(run.language);
+    let deliveredAny = false;
     for (const { seq, handoff } of taken.handoffs) {
       const receiver = run.members.find((entry) => entry.agentId === handoff.to);
       const task = handoff.taskId ? taskOf(run, handoff.taskId) : null;
@@ -848,24 +849,31 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
       const spec = ctx ? roleSpec(ctx, receiver?.role ?? handoff.to) : null;
       let delivered = false;
       let agentId = receiver?.agentId ?? "";
-      // An idle receiver takes the note; a busy one, or a role with no member yet, gets a member started with it.
-      if (receiver) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
-      if (!delivered && spec) {
+      let startedTitle: string | null = null;
+      // A live receiver takes the note when idle; a busy one keeps it queued for its turn end. Only a role with no
+      // usable member gets a new member started with it.
+      const usable = receiver && !receiver.retired && receiver.state !== "failed";
+      if (usable) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
+      if (!delivered && !usable && spec) {
         const started = await dispatch(ctx!, run.leadAgentId, spec, msg, run.language).catch(() => null);
         if (started) {
           agentId = started.agentId;
+          startedTitle = started.title;
           delivered = true;
         }
       }
       if (delivered) {
+        deliveredAny = true;
         await store.mutate(runId, (current) => {
-          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec!.name, agentId, title: spec!.name, task: "" }, now());
-          return resolveHandoff(withMember, seq, agentId, now());
+          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec!.name, agentId, title: startedTitle ?? spec!.name, task: "" }, now());
+          const woken = updateMember(withMember, agentId, { state: "working", collected: false, dispatchedAt: now() }, now());
+          return resolveHandoff(woken, seq, agentId, now());
         });
         await store.log(runId, [{ component: "handoffs" as const, action: "handoff" as const, direction: "out" as const, from: "plugin" as const, to: [agentId], subject: `H${seq}`, note: "" }]);
       }
     }
-    await advance(runId, depth + 1);
+    // Nothing went in (the receiver is busy): its turn end or the sweep delivers it then.
+    if (deliveredAny) await advance(runId, depth + 1);
     return;
   }
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
@@ -1243,7 +1251,7 @@ function leadTeamRun(leadId: string): Run | undefined {
 /** The plugin is about to act on its own (hand out a task, start a round), so a wait shouldn't stop yet. */
 function nextStepPending(run: Run): boolean {
   const step = nextStep(run);
-  return step.kind === "dispatch" || step.kind === "verdicts" || step.kind === "next-round";
+  return step.kind === "dispatch" || step.kind === "verdicts" || step.kind === "next-round" || step.kind === "deliver-handoff";
 }
 
 /** The caller's team run; a member that is idle in the run's view but calls a tool is in a turn, so it is marked working. */
@@ -2505,7 +2513,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         // The receiver takes over the task and its file claims, so the sender's turn end does not nudge it about work it handed off.
         const moved = taskId && receiver ? handOverTask(withHandoff, taskOf(withHandoff, taskId), agent.id, receiver, now()) : withHandoff;
         // Not delivered: it stays owed, and the plugin hands it over when the receiver is free.
-        return delivered ? markHandoffDelivered(moved, handoff.seq, now()) : moved;
+        if (!delivered || !receiver) return moved;
+        // A delivered handoff is a new turn for the receiver, so it is working again (not done) until it reports back.
+        const woken = updateMember(moved, receiver.agentId, { state: "working", collected: false, dispatchedAt: now() }, now());
+        return markHandoffDelivered(woken, handoff.seq, now());
       });
       await advance(run.id);
       return withMail(run.id, agent.id, ok(delivered

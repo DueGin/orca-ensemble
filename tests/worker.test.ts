@@ -11,7 +11,7 @@ import { LAUNCH_MARKER, onAgentLaunch, onAgentPrompt, OPENCODE_HOOK_BUDGET_MS, p
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
-import { addTasks, claimTask, createRun, finishMember, openHandoffs, updateMember, upsertMember, type Run } from "../src/shared/collab";
+import { addHandoff, addTasks, claimTask, createRun, finishMember, openHandoffs, undeliveredHandoffs, updateMember, upsertMember, type Run } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
 
 const worker: OrcaWorker = {
@@ -595,7 +595,7 @@ describe("swarm mode through agent-team", () => {
       ["pass", entry.agentId, checker.agentId],
     ]);
     // Both handoffs are delivered as they reach their members.
-    expect(afterPass.members.every((member) => member.handoffOwed === 0)).toBe(true);
+    expect(afterPass.handoffs.every((handoff) => handoff.deliveredAt)).toBe(true);
 
     // Each member returns its result to the lead.
     // Before members finish, tell FakeOrca that lead1 is idle so the plugin can notify it without retrying.
@@ -805,6 +805,92 @@ describe("swarm mode through agent-team", () => {
     reports.set("lead1", "Stale reply while the writer is still working.");
     expect(await trySummarize("lead1")).toBe(false);
     expect(store.leadRun("lead1", false)!.handoffs.some((h) => h.kind === "summary")).toBe(false);
+  });
+
+  it("marks an idle receiver working again when a handoff is delivered to it", async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    const runId = store.leadRun("lead1", true)!.id;
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    await shim(entry.agentId, "handoff", { to: "checker", context: "first pass" });
+    const checker = store.get(runId)!.members.find((m) => m.role === "checker")!;
+    await shim(checker.agentId, "report", { result: "Checked: all green." });
+    fake.idle(checker.agentId);
+    expect(store.get(runId)!.members.find((m) => m.agentId === checker.agentId)!.state).toBe("done");
+    // The entry member hands more work to the idle checker: it goes back to work, not done.
+    const again = await shim(entry.agentId, "handoff", { to: "checker", context: "second pass" });
+    expect(again.isError).toBe(false);
+    const woken = store.get(runId)!.members.find((m) => m.agentId === checker.agentId)!;
+    expect(woken.state).toBe("working");
+    expect(woken.collected).toBe(false);
+    // Its report is still to come: the run is not finished while it works.
+    await shim(entry.agentId, "report", { result: "all handed over" });
+    expect(runFinishedState(store.get(runId)!)).toBe(false);
+    expect(openHandoffs(store.get(runId)!)).toHaveLength(1);
+  });
+
+  it("keeps a handoff queued for a busy receiver instead of starting a duplicate member", async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    const runId = store.leadRun("lead1", true)!.id;
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    await shim(entry.agentId, "handoff", { to: "checker", context: "first pass" });
+    const checker = store.get(runId)!.members.find((m) => m.role === "checker")!;
+    expect(checker.state).toBe("working");
+    const launched = fake.launched.length;
+    const stamp = new Date().toISOString();
+    await store.mutate(runId, (current) => addHandoff(current, { at: stamp, from: entry.agentId, to: checker.agentId, taskId: null, kind: "pass", context: "queued while busy" }, stamp).run);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const moving = advance(runId);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await moving;
+    } finally {
+      vi.useRealTimers();
+    }
+    const after = store.get(runId)!;
+    // The checker is busy: no second member is started, and the handoff waits for it.
+    expect(fake.launched).toHaveLength(launched);
+    expect(after.members.filter((m) => m.role === "checker")).toHaveLength(1);
+    expect(undeliveredHandoffs(after).map((h) => h.context)).toEqual(["queued while busy"]);
+  });
+
+  it("keeps the numbered title when a handoff starts a new member for a role", async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    const runId = store.leadRun("lead1", true)!.id;
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    await shim(entry.agentId, "handoff", { to: "checker", context: "first pass" });
+    const checker = store.get(runId)!.members.find((m) => m.role === "checker")!;
+    // The first checker is gone and failed; a handoff to the role starts a second checker.
+    fake.gone.add(checker.agentId);
+    const stamp = new Date().toISOString();
+    await store.mutate(runId, (current) => {
+      const failed = updateMember(current, checker.agentId, { state: "failed" }, stamp);
+      return addHandoff(failed, { at: stamp, from: entry.agentId, to: "checker", taskId: null, kind: "pass", context: "retry with a fresh checker" }, stamp).run;
+    });
+    await advance(runId);
+    const after = store.get(runId)!;
+    const fresh = after.members.find((m) => m.role === "checker" && m.agentId !== checker.agentId)!;
+    expect(fresh).toBeTruthy();
+    expect(fresh.title).toBe("checker 2");
+    expect(fresh.state).toBe("working");
+    expect(undeliveredHandoffs(after)).toHaveLength(0);
   });
 });
 

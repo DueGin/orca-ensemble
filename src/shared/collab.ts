@@ -69,11 +69,6 @@ export interface RunMember {
   reminders: number;
   /** A round whose prompt couldn't reach it (it was busy in a turn of its own); it gets it once idle. 0 when none. */
   roundOwed: number;
-  /**
-   * Swarm: the seq of a handoff directed to this member that the plugin hasn't delivered yet; 0 when none. The plugin
-   * wakes it once idle, then clears this field.
-   */
-  handoffOwed: number;
 }
 
 export interface Claim {
@@ -159,6 +154,8 @@ export interface Handoff {
   kind: "goal" | "pass" | "return" | "summary";
   /** What the handing agent passes along: the goal and success criteria, or the progress so far. */
   context: string;
+  /** When the plugin delivered a goal or pass handoff to its receiver; null while it is still waiting to go in. */
+  deliveredAt?: string | null;
 }
 
 /**
@@ -296,6 +293,13 @@ export function createRun(input: { id: string; leadAgentId: string; workspaceId:
 
 /** A run as read from disk; files written before the task board have no tasks. */
 export function normalizeRun(run: Run): Run {
+  // Runs written before delivery was tracked on each handoff kept the seq of the one pending handoff on its receiver.
+  const legacyOwed = new Map<string, number>();
+  for (const member of run.members as (RunMember & { handoffOwed?: number })[]) {
+    if (typeof member.handoffOwed === "number" && member.handoffOwed > 0) legacyOwed.set(member.agentId, member.handoffOwed);
+  }
+  const known = new Set(run.members.map((member) => member.agentId));
+  const rawHandoffs = Array.isArray((run as { handoffs?: unknown }).handoffs) ? (run as { handoffs: Handoff[] }).handoffs : [];
   return {
     ...run,
     language: run.language ?? "en",
@@ -305,10 +309,18 @@ export function normalizeRun(run: Run): Run {
     leadCollectedAt: run.leadCollectedAt ?? "",
     events: Array.isArray(run.events) ? run.events : [],
     batches: Array.isArray(run.batches) ? run.batches : [],
-    handoffs: Array.isArray((run as { handoffs?: unknown }).handoffs) ? (run as { handoffs: Handoff[] }).handoffs : [],
+    handoffs: rawHandoffs.map((handoff) => {
+      if (handoff.kind !== "goal" && handoff.kind !== "pass") return handoff;
+      if ("deliveredAt" in handoff) return handoff;
+      const pending = !known.has(handoff.to) || legacyOwed.get(handoff.to) === handoff.seq;
+      return { ...handoff, deliveredAt: pending ? null : handoff.at };
+    }),
     eventSeq: run.eventSeq ?? (Array.isArray(run.events) ? run.events.at(-1)?.seq ?? 0 : 0),
     tasks: (Array.isArray(run.tasks) ? run.tasks : []).map((task) => ({ ...task, plan: task.plan ? { ...task.plan, delivered: task.plan.delivered ?? true } : null, feedback: task.feedback ?? "", returnedBy: task.returnedBy ?? null })),
-    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "", reminders: member.reminders ?? 0, roundOwed: member.roundOwed ?? 0, handoffOwed: member.handoffOwed ?? 0 })),
+    members: run.members.map((member) => {
+      const { handoffOwed: _legacy, ...rest } = member as RunMember & { handoffOwed?: number };
+      return { ...rest, dispatches: rest.dispatches ?? 0, inboxSeq: rest.inboxSeq ?? 0, retired: rest.retired ?? false, attentionTold: rest.attentionTold ?? "", reminders: rest.reminders ?? 0, roundOwed: rest.roundOwed ?? 0 };
+    }),
   };
 }
 
@@ -322,7 +334,7 @@ export function updateMember(run: Run, agentId: string, patch: Partial<RunMember
 
 /** Adds the member, or puts an existing one back to work on the new task. */
 export function upsertMember(run: Run, member: Pick<RunMember, "role" | "agentId" | "title" | "task">, now: string): Run {
-  const fresh: RunMember = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0, handoffOwed: 0 };
+  const fresh: RunMember = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0 };
   const exists = memberOf(run, member.agentId) !== undefined;
   return { ...run, updatedAt: now, members: exists ? run.members.map((entry) => (entry.agentId === member.agentId ? fresh : entry)) : [...run.members, fresh] };
 }
@@ -568,22 +580,16 @@ export function summarizeBatch(run: Run, text: string, now: string): Run {
 // ---------------------------------------------------------------------------------------------------------------------
 // Swarm handoffs
 
-/** Appends a handoff record and marks its receiver as owing it, so the plugin delivers it once the member is idle. */
+/** Appends a handoff record; a goal or pass handoff stays undelivered until the plugin delivers it to its receiver. */
 export function addHandoff(run: Run, handoff: Omit<Handoff, "seq">, now: string): { run: Run; handoff: Handoff } {
   const seq = (run.handoffs.at(-1)?.seq ?? 0) + 1;
-  const fresh: Handoff = { ...handoff, seq };
-  let next = { ...run, updatedAt: now, handoffs: [...run.handoffs, fresh] };
-  if (handoff.kind === "goal" || handoff.kind === "pass") {
-    next = { ...next, members: next.members.map((member) => (member.agentId === handoff.to ? { ...member, handoffOwed: seq } : member)) };
-  }
-  return { run: next, handoff: fresh };
+  const fresh: Handoff = { ...handoff, seq, deliveredAt: handoff.kind === "goal" || handoff.kind === "pass" ? handoff.deliveredAt ?? null : handoff.deliveredAt };
+  return { run: { ...run, updatedAt: now, handoffs: [...run.handoffs, fresh] }, handoff: fresh };
 }
 
-/** Handoffs the plugin hasn't delivered yet: a member still owes the seq, or the receiver isn't a member yet (a role name). */
+/** Handoffs the plugin hasn't delivered yet. */
 export function undeliveredHandoffs(run: Run): Handoff[] {
-  const owed = new Set(run.members.filter((member) => member.handoffOwed > 0).map((member) => member.handoffOwed));
-  const known = new Set(run.members.map((member) => member.agentId));
-  return run.handoffs.filter((handoff) => (handoff.kind === "goal" || handoff.kind === "pass") && (owed.has(handoff.seq) || !known.has(handoff.to)));
+  return run.handoffs.filter((handoff) => (handoff.kind === "goal" || handoff.kind === "pass") && !handoff.deliveredAt);
 }
 
 /** Points a handoff at the member that was started for it, so it counts as delivered. */
@@ -592,9 +598,9 @@ export function resolveHandoff(run: Run, seq: number, agentId: string, now: stri
   return markHandoffDelivered(pointed, seq, now);
 }
 
-/** Clears a delivered handoff's owed marker; the caller puts the receiver back to work itself. */
+/** Marks a handoff delivered; the caller puts the receiver back to work itself. */
 export function markHandoffDelivered(run: Run, seq: number, now: string): Run {
-  return { ...run, updatedAt: now, members: run.members.map((member) => (member.handoffOwed === seq ? { ...member, handoffOwed: 0 } : member)) };
+  return { ...run, updatedAt: now, handoffs: run.handoffs.map((handoff) => (handoff.seq === seq ? { ...handoff, deliveredAt: now } : handoff)) };
 }
 
 /** A swarm member's finished result going back to the lead, who collects and sums up. */

@@ -5,9 +5,10 @@ import {
   addHandoff,
   createRun,
   finishMember,
-  markCollected,
   markHandoffDelivered,
+  markCollected,
   nextStep,
+  normalizeRun,
   openHandoffs,
   returnToLead,
   runFinished,
@@ -48,7 +49,8 @@ describe("addHandoff", () => {
     expect(next.handoffs).toHaveLength(1);
     expect(handoff.seq).toBe(1);
     expect(handoff.kind).toBe("goal");
-    expect(next.members.find((m) => m.agentId === "m1")!.handoffOwed).toBe(1);
+    expect(handoff.deliveredAt).toBeNull();
+    expect(undeliveredHandoffs(next).map((entry) => entry.seq)).toEqual([1]);
   });
 
   it("appends a pass handoff and marks the new receiver as owing it", () => {
@@ -60,17 +62,18 @@ describe("addHandoff", () => {
     expect(next.handoffs).toHaveLength(2);
     expect(handoff.kind).toBe("pass");
     expect(handoff.seq).toBe(2);
-    expect(next.members.find((m) => m.agentId === "m2")!.handoffOwed).toBe(2);
+    expect(handoff.deliveredAt).toBeNull();
+    expect(undeliveredHandoffs(next).map((entry) => entry.seq)).toEqual([1, 2]);
   });
 
-  it("does NOT set handoffOwed for return or summary handoffs (lead does not owe them)", () => {
+  it("keeps return and summary handoffs out of undeliveredHandoffs (the lead does not owe them)", () => {
     let run = swarmRun();
     run = withMember(run, "m1", "writer");
     const { run: withGoal } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "Write." }, T0);
     const { run: withReturn } = addHandoff(withGoal, { at: at(5), from: "m1", to: "lead1", taskId: null, kind: "return", context: "Done." }, at(5));
-    const lead = withReturn.members.find((m) => m.agentId === "lead1");
-    // lead is not in members; no member should have a non-zero handoffOwed after the return clears m1's
-    expect(withReturn.members.every((m) => m.handoffOwed === 0 || m.agentId === "m1")).toBe(true);
+    // A return is not owed to anyone: only the goal still waits to be delivered.
+    expect(undeliveredHandoffs(withReturn).map((entry) => entry.kind)).toEqual(["goal"]);
+    expect(withReturn.handoffs.at(-1)!.kind).toBe("return");
   });
 
   it("auto-increments seq across multiple handoffs", () => {
@@ -86,7 +89,7 @@ describe("addHandoff", () => {
 });
 
 describe("undeliveredHandoffs", () => {
-  it("returns handoffs whose receiver still has handoffOwed set", () => {
+  it("returns handoffs not yet marked delivered", () => {
     let run = swarmRun();
     run = withMember(run, "m1", "writer");
     const { run: withGoal } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
@@ -100,7 +103,7 @@ describe("undeliveredHandoffs", () => {
     const { run: withGoal, handoff } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
     const delivered = markHandoffDelivered(withGoal, handoff.seq, at(1));
     expect(undeliveredHandoffs(delivered)).toHaveLength(0);
-    expect(delivered.members.find((m) => m.agentId === "m1")!.handoffOwed).toBe(0);
+    expect(delivered.handoffs[0]!.deliveredAt).toBe(at(1));
   });
 
   it("tracks two pending handoffs independently", () => {
@@ -112,6 +115,40 @@ describe("undeliveredHandoffs", () => {
     const afterFirst = markHandoffDelivered(r2, h1.seq, at(2));
     expect(undeliveredHandoffs(afterFirst)).toHaveLength(1);
     expect(undeliveredHandoffs(afterFirst)[0]!.kind).toBe("pass");
+  });
+
+  it("keeps two handoffs to the same busy receiver when the first is delivered", () => {
+    let run = swarmRun();
+    run = withMember(run, "m1", "writer");
+    run = withMember(run, "m2", "checker");
+    run = withMember(run, "m3", "reviewer");
+    const { run: r1 } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
+    const { run: r2, handoff: h2 } = addHandoff(r1, { at: at(1), from: "m1", to: "m3", taskId: null, kind: "pass", context: "first" }, at(1));
+    const { run: r3, handoff: h3 } = addHandoff(r2, { at: at(2), from: "m2", to: "m3", taskId: null, kind: "pass", context: "second" }, at(2));
+    // Both passes target m3 while it is busy: neither overwrites the other.
+    expect(undeliveredHandoffs(r3).map((entry) => entry.seq)).toEqual([1, h2.seq, h3.seq]);
+    const afterFirst = markHandoffDelivered(r3, h2.seq, at(3));
+    expect(undeliveredHandoffs(afterFirst).map((entry) => entry.seq)).toEqual([1, h3.seq]);
+    const afterSecond = markHandoffDelivered(afterFirst, h3.seq, at(4));
+    expect(undeliveredHandoffs(afterSecond).map((entry) => entry.seq)).toEqual([1]);
+  });
+
+  it("migrates a run written before delivery was tracked per handoff", () => {
+    let run = swarmRun();
+    run = withMember(run, "m1", "writer");
+    const { run: r1, handoff: h1 } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
+    const { run: r2, handoff: h2 } = addHandoff(r1, { at: at(1), from: "m1", to: "m2", taskId: null, kind: "pass", context: "p" }, at(1));
+    // An old file: no deliveredAt on handoffs, and only m2's owed seq kept on its member.
+    const legacy = {
+      ...r2,
+      handoffs: r2.handoffs.map(({ deliveredAt: _drop, ...handoff }) => handoff),
+      members: r2.members.map((member) => ({ ...member, handoffOwed: member.agentId === "m2" ? h2.seq : 0 })),
+    } as unknown as Run;
+    const migrated = normalizeRun(legacy);
+    expect(migrated.handoffs.find((handoff) => handoff.seq === h1.seq)!.deliveredAt).toBe(T0);
+    expect(migrated.handoffs.find((handoff) => handoff.seq === h2.seq)!.deliveredAt).toBeNull();
+    expect(undeliveredHandoffs(migrated).map((handoff) => handoff.seq)).toEqual([h2.seq]);
+    expect("handoffOwed" in migrated.members[0]!).toBe(false);
   });
 });
 
@@ -142,7 +179,7 @@ describe("openHandoffs", () => {
     const { run: r4 } = addHandoff(r3, { at: at(3), from: "m2", to: "lead1", taskId: null, kind: "return", context: "checked" }, at(3));
     const delivered = [goal.seq, toM2.seq, toM3.seq].reduce((current, seq) => markHandoffDelivered(current, seq, at(4)), r4);
     // The goal and the pass to m2 closed on their own; the pass to m3 is still open.
-    expect(openHandoffs(delivered).map((handoff) => handoff.seq)).toEqual([toM3.seq]);
+    expect(openHandoffs(r4).map((handoff) => handoff.seq)).toEqual([toM3.seq]);
     let done = finishMember(delivered, "m1", "completed", "done", at(5));
     done = finishMember(done, "m2", "completed", "checked", at(5));
     done = finishMember(done, "m3", "completed", "looked", at(5));
