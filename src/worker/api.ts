@@ -451,6 +451,11 @@ export function createApi(deps: ApiDeps) {
       if (!store.planner(terminalId)) await store.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
       return { terminalId, file };
     },
+    /** Forgets a planner job row (failed, finished or stuck) from the panel. */
+    dismissPlanner: async ({ terminalId }: { terminalId: string }) => {
+      await store.removePlanner(terminalId);
+      return { ok: true };
+    },
     createTeam: async ({ root, name, presetId }: { root: string; name: string; presetId?: string }) => {
       await notRemote(root);
       const preset = presetId ? (await readPresets(orca)).find((entry) => entry.id === presetId) : undefined;

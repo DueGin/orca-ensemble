@@ -14,7 +14,7 @@ import { OrcaAdapter, type OrcaWorker } from "./adapter";
 import { createApi } from "./api";
 import { CLIENT_BIN, handleClient } from "./client";
 import { installAgentTeamCommand, installClientCommand, removeCurrent, writeCurrent } from "./client-install";
-import { endLead, handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, startSweep } from "./collab";
+import { endLead, handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, reapGonePlanners, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, listenWhenFree, privateSocketFolder } from "./listen";
 import { adoptEarlierState } from "./migrate";
@@ -212,8 +212,9 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   }
   const stopSweep = startSweep();
 
-  // Leads whose terminal is gone end; checked now and then, not on every view.
+  // Leads and planners whose terminal is gone end; checked now and then, not on every view.
   const missingLeads = new Set<string>();
+  const missingPlanners = new Set<string>();
   let checkingLiveness = false;
   const liveness = setInterval(() => {
     if (checkingLiveness) return;
@@ -231,6 +232,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
           missingLeads.delete(lead.terminalId);
         } else missingLeads.add(lead.terminalId);
       }
+      await reapGonePlanners(store, adapter, missingPlanners).catch(() => undefined);
       await store.prune();
     })().catch(() => undefined).finally(() => { checkingLiveness = false; });
   }, 120_000);

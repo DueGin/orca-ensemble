@@ -933,6 +933,7 @@ async function finishIfCurrent(runId: string, seen: RunMember, endedAt: number, 
 
 /** A member's result when its agent stopped or its terminal was closed before it reported. */
 const GONE_NOTE = "(the member's agent stopped or its terminal was closed)";
+const PLANNER_GONE_NOTE = "Planner terminal closed before finishing.";
 
 /** How long ago `since` was, as `42 s` or `9.8 min`. */
 export function workedFor(since: string, at: number = Date.now()): string {
@@ -1114,6 +1115,22 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
     const led = store.leadRun(terminalId, true);
     if (led) await advance(led.id);
   }
+}
+
+/** Marks planner jobs whose terminal is gone as failed: called by the worker's liveness loop, twice in a row. */
+export async function reapGonePlanners(store: Store, adapter: OrcaAdapter, missing: Set<string>): Promise<void> {
+  const seenRecently = (id: string) => Date.now() - (adapter.agents.get(id)?.at ?? 0) < 120_000;
+  for (const job of store.planners().filter((entry) => entry.status === "planning")) {
+    if (seenRecently(job.terminalId) || (await adapter.terminalAlive(job.terminalId).catch(() => true))) {
+      missing.delete(job.terminalId);
+      continue;
+    }
+    if (missing.has(job.terminalId)) {
+      await store.setPlanner({ ...job, status: "failed", errors: [PLANNER_GONE_NOTE], endedAt: now() });
+      missing.delete(job.terminalId);
+    } else missing.add(job.terminalId);
+  }
+  for (const id of missing) if (store.planner(id)?.status !== "planning") missing.delete(id);
 }
 
 /** A planner's turn ended: check the team file it wrote, and open it in the team editor. */

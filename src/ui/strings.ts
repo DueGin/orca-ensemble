@@ -633,6 +633,7 @@ export const STRINGS = {
     "planning": "Planning {{file}}…",
     "planned": "{{file}} is ready",
     "planFailed": "{{file}} has problems",
+    "dismiss": "Dismiss this planner job",
     "create": "Create"
    },
    "localOnly": "Ensemble supports local workspaces only. This workspace is on a remote host; SSH and remote Orca servers are not supported yet.",
@@ -1272,6 +1273,7 @@ export const STRINGS = {
     "planning": "正在规划 {{file}}…",
     "planned": "{{file}} 已生成",
     "planFailed": "{{file}} 有问题",
+    "dismiss": "关闭此规划任务",
     "create": "创建"
    },
    "localOnly": "Ensemble 目前只支持本地工作区。这个工作区在远程主机上，暂不支持 SSH 和远程 Orca 服务器。",
@@ -1914,6 +1916,7 @@ export const STRINGS = {
     "planning": "正在規劃 {{file}}…",
     "planned": "{{file}} 已生成",
     "planFailed": "{{file}} 有問題",
+    "dismiss": "關閉此規劃任務",
     "create": "建立"
    },
    "localOnly": "Ensemble 目前只支援本機工作區。這個工作區在遠端主機上，暫不支援 SSH 和遠端 Orca 伺服器。",

@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { outdatedTaiwanTerms } from "./taiwan-terms";
 import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
-import { advance, handleShim, initCollaboration, onAgentStatus, reconcile, reports, trySummarize } from "../src/worker/collab";
+import { advance, handleShim, initCollaboration, onAgentStatus, reapGonePlanners, reconcile, reports, trySummarize } from "../src/worker/collab";
 import { createApi } from "../src/worker/api";
 import { LAUNCH_MARKER, onAgentLaunch, onAgentPrompt, OPENCODE_HOOK_BUDGET_MS, parseDirective, shellQuote, shellTokens, shellWords, takeHookLaunchNote, type HookDeps } from "../src/worker/hooks";
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
@@ -1530,6 +1530,30 @@ describe("a planner's turn end (#64)", () => {
     const job = await idle("term_p2");
     expect(job.status).toBe("failed");
     expect(job.errors[0]).toContain("not valid JSON");
+  });
+
+  it("marks a planning job failed once its terminal is gone, and lets the panel dismiss it", async () => {
+    await planner("term_p3", minuteAgo());
+    // Its terminal was closed, and Orca's agent row for it is no longer fresh.
+    fake.gone.add("term_p3");
+    fake.agents.set("term_p3", { terminalId: "term_p3", title: null, agent: "claude", state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() - 300_000 });
+    await store.setPlanner({ terminalId: "term_live", root, file, goal: "g", status: "planning", errors: [], startedAt: minuteAgo(), endedAt: null });
+    fake.agents.set("term_live", { terminalId: "term_live", title: null, agent: "claude", state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    const missing = new Set<string>();
+    await reapGonePlanners(store, fake, missing);
+    // One miss only remembers the job; the next check marks it failed. A live planner is left alone.
+    expect(store.planner("term_p3")!.status).toBe("planning");
+    expect(missing.has("term_p3")).toBe(true);
+    expect(missing.has("term_live")).toBe(false);
+    await reapGonePlanners(store, fake, missing);
+    const job = store.planner("term_p3")!;
+    expect(job.status).toBe("failed");
+    expect(job.endedAt).toBeTruthy();
+    expect(job.errors[0]).toContain("closed");
+    expect(store.planner("term_live")!.status).toBe("planning");
+    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+    expect(await api.dismissPlanner({ terminalId: "term_p3" })).toEqual({ ok: true });
+    expect(store.planner("term_p3")).toBeUndefined();
   });
 });
 
