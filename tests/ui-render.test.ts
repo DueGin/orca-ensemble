@@ -11,7 +11,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { renderToString } from "react-dom/server";
 import React from "react";
-import type { RunDetail } from "../src/shared/views";
+import type { AppState, RunDetail } from "../src/shared/views";
 
 // Provide a minimal window.orca so isZh() and t() work in Node.
 beforeAll(() => {
@@ -117,5 +117,26 @@ describe("Header swarm branches (string-table assertions)", () => {
       mode === "swarm" ? `${handoffs?.length ?? 0} handoffs` :
       `batch ${run.round}`;
     expect(badge).toBe("4 handoffs");
+  });
+});
+
+describe("TeamsTab planner pickers (#69)", () => {
+  it("pre-fills the planner agent and model from the plugin settings", async () => {
+    const { TeamsTab } = await import("../src/ui/panel/teams");
+    const state = {
+      focused: { workspaceId: "w1", name: "app", branch: "main", path: "/code/app", hostId: "local", projectId: "p1", projectPath: "/code/app", projectName: "app", projectKind: "git", agents: [] },
+      leads: [],
+      planners: [],
+      projects: [],
+      presets: [],
+      settings: { language: "auto", directive: true, defaultTeam: "", plannerAgent: "codex", plannerModel: "gpt-5.5" },
+      locale: "en-US",
+      pluginReady: { cli: true, problems: [] },
+    } as unknown as AppState;
+    const html = renderToString(React.createElement(TeamsTab, { state, refresh: () => undefined, onEditPreset: () => undefined }));
+    expect(html).toContain('aria-label="Agent"');
+    expect(html).toContain('value="codex"');
+    expect(html).toContain('aria-label="Model"');
+    expect(html).toContain('value="gpt-5.5"');
   });
 });

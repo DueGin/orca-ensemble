@@ -66,7 +66,13 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   const settings = async (): Promise<AppState["settings"]> => {
     const read: Record<string, unknown> = (await orca.host.call<{ settings: Record<string, unknown> }>("settings.get", {}).catch(() => ({ settings: {} as Record<string, unknown> }))).settings;
     const language = isPromptLanguage(read.language) ? read.language : "auto";
-    return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
+    return {
+      language,
+      directive: read.nativeDirective !== false,
+      defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "",
+      plannerAgent: typeof read.plannerAgent === "string" ? read.plannerAgent : "",
+      plannerModel: typeof read.plannerModel === "string" ? read.plannerModel : "",
+    };
   };
 
   // ----- Panels: one request handler per API method; changes are pushed so panels refresh.
