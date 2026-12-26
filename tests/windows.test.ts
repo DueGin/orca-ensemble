@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runOrca } from "../src/cli/orca-cli";
 import { cliBeside, cliCommand, cliFromEnv, cliInResources, cliMissing, terminalGone, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
-import { onAgentLaunch, onAgentPrompt, shellQuote, shellWords, takeHookLaunchNote, windowsProgram, type HookDeps } from "../src/worker/hooks";
+import { launchCommand, launchShell, onAgentLaunch, onAgentPrompt, powerShellNativeArg, powerShellQuote, powerShellTokens, shellQuote, shellWords, takeHookLaunchNote, windowsProgram, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
 import { Store } from "../src/worker/store";
 import { baseName, commandLineTooLong, dataDir, isWslPath, orcaCliName, rootKey, socketPath } from "../src/shared/paths";
@@ -412,6 +412,12 @@ describe("the project the start dialog picks", () => {
   });
 });
 
+// Orca's terminals on Windows run PowerShell by default, and Orca quotes a launch for it: '…' with '' for a quote, or
+// "…" with `n for a line break, "" for a quote and `$ for a dollar. A POSIX rewrite ('\'' for a quote) ended the
+// string at the prompt's first quote and PowerShell ran the rest of it as commands, so an antigravity member never
+// got its prompt.
+const briefing = `Flash it: openocd -c 'init; reset halt; program X.hex verify; reset run; exit'\nthen pip install -e '.[dev,lab]'\nReport {"task":"T11","ok":true} for $5 with \`code\`.`;
+
 describe("the launch hook on Windows", () => {
   let store: Store;
   beforeEach(async () => {
@@ -480,6 +486,83 @@ describe("the launch hook on Windows", () => {
     expect(shellWords(event.command)).toEqual(["opencode2", "--auto", "--session", "ses_win"]);
     expect(takeHookLaunchNote("L0000AC27")).toBeNull();
   });
+
+  it("reads Orca's PowerShell command as PowerShell and writes the member's launch back for it", async () => {
+    await store.addLaunch({ id: "L0000AC31", kind: "member", prompt: "unused", systemPrompt: "", member: { leadTerminalId: "lead1", role: "qa", agent: "antigravity", title: "qa" }, createdAt: new Date().toISOString() });
+    const command = `agy --prompt-interactive ${powerShellQuote(`[ensemble:L0000AC31]\n${briefing}`)}`;
+    expect(command).not.toMatch(/[\r\n]/);
+    const event = await onAgentLaunch(deps(), { agent: "antigravity", workspaceId: "p::C:\\repo", terminalId: "t_agy", command, env: {} });
+    // One line, the full-access flag before the prompt's flag, and the prompt as it was meant, not with Orca's `n in it.
+    expect(event.command).not.toMatch(/[\r\n]/);
+    expect(event.command.startsWith("agy '--dangerously-skip-permissions' --prompt-interactive $(& {")).toBe(true);
+    expect(event.command.endsWith(` 'agy' ${powerShellQuote(briefing)})`)).toBe(true);
+    expect(event.command).not.toContain(`'\\''`);
+    expect(store.member("t_agy")?.role).toBe("qa");
+  });
+
+  it("writes a prompt with no double quote as a plain PowerShell string, which reads back to the same words", async () => {
+    await store.addLaunch({ id: "L0000AC32", kind: "member", prompt: "unused", systemPrompt: "You're the writer.\nKeep it short.", member: { leadTerminalId: "lead1", role: "writer", agent: "claude", title: "writer" }, createdAt: new Date().toISOString() });
+    const event = await onAgentLaunch(deps(), { agent: "claude", workspaceId: "p::C:\\repo", terminalId: "t_claude", command: `claude ${powerShellQuote("[ensemble:L0000AC32]\nit's the task")}`, env: {} });
+    expect(event.command).not.toMatch(/[\r\n]/);
+    const words = powerShellTokens(event.command).map((word) => word.value);
+    expect(words[0]).toBe("claude");
+    expect(words.slice(words.indexOf("--append-system-prompt"), words.indexOf("--append-system-prompt") + 2)).toEqual(["--append-system-prompt", "You're the writer.\nKeep it short."]);
+    expect(words.at(-1)).toBe("it's the task");
+  });
+
+  it("keeps PowerShell's call operator before a quoted program", async () => {
+    await store.addLaunch({ id: "L0000AC33", kind: "member", prompt: "unused", systemPrompt: "", member: { leadTerminalId: "lead1", role: "qa", agent: "antigravity", title: "qa" }, createdAt: new Date().toISOString() });
+    const program = "C:\\Program Files\\agy\\agy.exe";
+    const event = await onAgentLaunch(deps(), { agent: "antigravity", workspaceId: "p::C:\\repo", terminalId: "t_agy2", command: `& ${powerShellQuote(program)} --prompt-interactive ${powerShellQuote("[ensemble:L0000AC33]\nsay \"hi\"")}`, env: {} });
+    expect(event.command.startsWith(`& 'C:\\Program Files\\agy\\agy.exe' '--dangerously-skip-permissions' --prompt-interactive $(& {`)).toBe(true);
+    expect(event.command.endsWith(` ${powerShellQuote(program)} ${powerShellQuote("say \"hi\"")})`)).toBe(true);
+  });
+});
+
+describe("PowerShell launch commands", () => {
+  it("tells Orca's PowerShell quoting from its POSIX quoting by the raw line breaks only POSIX keeps", () => {
+    expect(launchShell(`agy --prompt-interactive "[ensemble:L0000AAAA]\`nthe task"`, "win32")).toBe("powershell");
+    expect(launchShell(`claude '@team web'`, "win32")).toBe("powershell");
+    expect(launchShell(`agy --prompt-interactive '[ensemble:L0000AAAA]\nthe task'`, "win32")).toBe("posix");
+    expect(launchShell(`agy --prompt-interactive "[ensemble:L0000AAAA]\`nthe task"`, "darwin")).toBe("posix");
+  });
+
+  it("splits a command as PowerShell reads a native command's arguments", () => {
+    const words = (command: string) => powerShellTokens(command).map((word) => word.value);
+    expect(words(`agy -p 'it''s' "a\`nb ""q"" \`$x \`\`" bare\`$`)).toEqual(["agy", "-p", "it's", 'a\nb "q" $x `', "bare$"]);
+    expect(words(`& 'C:\\Program Files\\x.exe' --opt="a b" ‘typographic’’s’ “curly”`)).toEqual(["&", "C:\\Program Files\\x.exe", "--opt=a b", "typographic’s", "curly"]);
+    expect(powerShellTokens(`x  'a b'`)).toEqual([{ value: "x", source: "x" }, { value: "a b", source: "'a b'" }]);
+  });
+
+  it("quotes as Orca does, with no raw control character on the line", () => {
+    expect(powerShellQuote("it's ‘x’")).toBe("'it''s ‘‘x’’'");
+    expect(powerShellQuote('a\nb\t"c" $d `e “f”')).toBe('"a`nb`t""c"" `$d ``e `“f`”"');
+    expect(powerShellQuote("esc\x1b bell\x07")).toBe('"esc$([char]27) bell`a"');
+    for (const word of ["it's", 'a\nb "c"', "x\\", "‘’“”"]) expect(powerShellTokens(`x ${powerShellQuote(word)}`)[1]?.value).toBe(word);
+  });
+
+  it("decides a native argument's escaping when it runs only for a word that holds a double quote or ends in a backslash", () => {
+    expect(powerShellNativeArg("agy", "it's plain")).toBe("'it''s plain'");
+    expect(powerShellNativeArg("agy", 'say "hi"')).toMatch(/^\$\(& \{param\(\$c, \$a\) .*\} 'agy' 'say "hi"'\)$/);
+    expect(powerShellNativeArg("agy", "C:\\dir\\")).toMatch(/^\$\(& \{.*\} 'agy' 'C:\\dir\\'\)$/);
+    expect(launchCommand([{ value: "&", source: "&" }, { value: "C:\\a b\\agy.exe" }, { value: "-p", source: "-p" }, { value: "x" }], "powershell")).toBe("& 'C:\\a b\\agy.exe' -p 'x'");
+    expect(launchCommand([{ value: "agy", source: "agy" }, { value: "it's" }], "posix")).toBe(`agy 'it'\\''s'`);
+  });
+
+  // The command as Orca types it, run in Windows PowerShell: what the program receives is the prompt, word for word.
+  it.skipIf(process.platform !== "win32")("hands a native program the exact prompt in Windows PowerShell", () => {
+    const script = join(root, "argv.cjs");
+    const out = join(root, "argv.json");
+    writeFileSync(script, `require("fs").writeFileSync(process.env.ARGV_OUT, JSON.stringify(process.argv.slice(2)));`);
+    const prompts = [briefing, 'x\n"a b"', 'path C:\\dir\\" end', "ends in a backslash\\", 'a "b" c\\', "你好 “弯引号” ‘单弯’ \"ascii\"\tand a tab"];
+    for (const prompt of prompts) {
+      const command = launchCommand([{ value: "&", source: "&" }, { value: process.execPath }, { value: script }, { value: "--prompt-interactive", source: "--prompt-interactive" }, { value: prompt }], "powershell");
+      const ps1 = join(root, "launch.ps1");
+      writeFileSync(ps1, `\uFEFF$env:ARGV_OUT = ${powerShellQuote(out)}\r\n${command}\r\n`, "utf8");
+      execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1], { stdio: "ignore" });
+      expect(JSON.parse(readFileSync(out, "utf8"))).toEqual(["--prompt-interactive", prompt]);
+    }
+  }, 60_000);
 });
 
 describe("the program an OpenCode command runs on Windows", () => {
