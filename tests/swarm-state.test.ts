@@ -5,6 +5,7 @@ import {
   addHandoff,
   createRun,
   finishMember,
+  markCollected,
   markHandoffDelivered,
   nextStep,
   openHandoffs,
@@ -128,6 +129,44 @@ describe("openHandoffs", () => {
     const { run: r2 } = addHandoff(r1, { at: at(5), from: "m1", to: "lead1", taskId: null, kind: "return", context: "done" }, at(5));
     expect(openHandoffs(r2)).toHaveLength(0);
   });
+
+  it("keeps the other branches of a fan-out open when one branch returns", () => {
+    let run = swarmRun();
+    run = withMember(run, "m1", "lead-role");
+    run = withMember(run, "m2", "checker");
+    run = withMember(run, "m3", "reviewer");
+    // lead → m1 goal; m1 passes to m2 and to m3; m2 returns while m3 is still working.
+    const { run: r1, handoff: goal } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
+    const { run: r2, handoff: toM2 } = addHandoff(r1, { at: at(1), from: "m1", to: "m2", taskId: null, kind: "pass", context: "to checker" }, at(1));
+    const { run: r3, handoff: toM3 } = addHandoff(r2, { at: at(2), from: "m1", to: "m3", taskId: null, kind: "pass", context: "to reviewer" }, at(2));
+    const { run: r4 } = addHandoff(r3, { at: at(3), from: "m2", to: "lead1", taskId: null, kind: "return", context: "checked" }, at(3));
+    const delivered = [goal.seq, toM2.seq, toM3.seq].reduce((current, seq) => markHandoffDelivered(current, seq, at(4)), r4);
+    // The goal and the pass to m2 closed on their own; the pass to m3 is still open.
+    expect(openHandoffs(delivered).map((handoff) => handoff.seq)).toEqual([toM3.seq]);
+    let done = finishMember(delivered, "m1", "completed", "done", at(5));
+    done = finishMember(done, "m2", "completed", "checked", at(5));
+    done = finishMember(done, "m3", "completed", "looked", at(5));
+    // Every member is done, but the pass to m3 was never returned: the run is not finished.
+    expect(runFinished(done)).toBe(false);
+    const { run: r5 } = addHandoff(done, { at: at(6), from: "m3", to: "lead1", taskId: null, kind: "return", context: "reviewed" }, at(6));
+    expect(openHandoffs(r5)).toEqual([]);
+    expect(runFinished(r5)).toBe(true);
+  });
+
+  it("keeps a run unfinished while a handoff has not been delivered", () => {
+    let run = swarmRun();
+    run = withMember(run, "m1", "writer");
+    run = withMember(run, "m2", "checker");
+    const { run: r1, handoff: goal } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
+    // A pass to m2 that never went in, while m2 returns on its own (it closed the pass in openHandoffs, not in delivery).
+    const { run: r2 } = addHandoff(markHandoffDelivered(r1, goal.seq, at(1)), { at: at(1), from: "m1", to: "m2", taskId: null, kind: "pass", context: "p" }, at(1));
+    const { run: r3 } = addHandoff(r2, { at: at(2), from: "m2", to: "lead1", taskId: null, kind: "return", context: "r" }, at(2));
+    let done = finishMember(r3, "m1", "completed", "done", at(3));
+    done = finishMember(done, "m2", "completed", "done", at(3));
+    expect(openHandoffs(done)).toEqual([]);
+    expect(undeliveredHandoffs(done).map((handoff) => handoff.kind)).toEqual(["pass"]);
+    expect(runFinished(done)).toBe(false);
+  });
 });
 
 describe("returnToLead", () => {
@@ -176,8 +215,9 @@ describe("runFinished (swarm)", () => {
   it("is true once the member has returned and there are no open handoffs", () => {
     let run = swarmRun();
     run = withMember(run, "m1", "writer");
-    const { run: withGoal } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
-    const done = returnToLead(withGoal, "m1", "result", at(5));
+    const { run: withGoal, handoff: goal } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
+    const delivered = markHandoffDelivered(withGoal, goal.seq, at(1));
+    const done = returnToLead(delivered, "m1", "result", at(5));
     // No open handoffs (goal→return pair)
     expect(openHandoffs(done)).toHaveLength(0);
     // Simulate member finishing
@@ -193,6 +233,16 @@ describe("runFinished (swarm)", () => {
     // m1 passes to m2 but m2 hasn't returned yet
     const { run: r2 } = addHandoff(r1, { at: at(5), from: "m1", to: "m2", taskId: null, kind: "pass", context: "p" }, at(5));
     expect(runFinished(r2)).toBe(false);
+  });
+});
+
+describe("markCollected (swarm)", () => {
+  it("records when the lead collected, so the summary is taken from the reply after that", () => {
+    let run = swarmRun();
+    run = withMember(run, "m1", "writer", "done");
+    const collected = markCollected(run, at(9), 0);
+    expect(collected.leadCollectedAt).toBe(at(9));
+    expect(collected.members[0]!.collected).toBe(true);
   });
 });
 

@@ -732,7 +732,7 @@ describe("swarm mode through agent-team", () => {
     expect(launch.prompt).toContain("agent-team handoff");
   });
 
-  it("records the lead's reply as the swarm summary once all members have returned", async () => {
+  it("records the lead's reply as the swarm summary once all members have returned and been collected", async () => {
     await store.setLead(lead("swarm"));
     await shim("lead1", "brief", {
       brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
@@ -748,14 +748,63 @@ describe("swarm mode through agent-team", () => {
     const checker = run2.members.find((m) => m.role === "checker")!;
     await shim(checker.agentId, "report", { result: "Checked: all green." });
     await shim(entry.agentId, "report", { result: "Wrote notes/a.txt" });
-    // All returned; mark lead idle, inject its reply, then call trySummarize directly.
-    // (onAgentStatus retries with 1.5/4/9s sleeps — too slow for a unit test.)
+    // The lead collects the results with wait, then ends its turn with the summary.
+    const waited = await shim("lead1", "wait", {});
+    expect(waited.text).toContain("Every member has reported back");
     fake.idle("lead1");
     reports.set("lead1", "Great work: docs written and verified.");
     const done = await trySummarize("lead1");
     expect(done).toBe(true);
     const after = store.leadRun("lead1", false)!;
     expect(after.handoffs.some((h) => h.kind === "summary" && h.context === "Great work: docs written and verified.")).toBe(true);
+  });
+
+  it("does not capture a swarm summary from an earlier lead reply before the results are collected", async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    fake.agents.set("lead1", { terminalId: "lead1", title: null, agent: "claude", state: "done", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    await shim(entry.agentId, "handoff", { to: "checker", context: "done writing" });
+    const checker = store.leadRun("lead1", true)!.members.find((m) => m.role === "checker")!;
+    await shim(checker.agentId, "report", { result: "Checked: all green." });
+    await shim(entry.agentId, "report", { result: "Wrote notes/a.txt" });
+    // Every member returned, but the lead hasn't collected the results: an earlier idle reply is not the summary.
+    fake.idle("lead1");
+    reports.set("lead1", "Kickoff reply, not the summary.");
+    expect(await trySummarize("lead1")).toBe(false);
+    expect(store.leadRun("lead1", false)!.handoffs.some((h) => h.kind === "summary")).toBe(false);
+    // Once the lead collects and replies, the reply is recorded.
+    await shim("lead1", "wait", {});
+    fake.idle("lead1");
+    reports.set("lead1", "Final summary.");
+    expect(await trySummarize("lead1")).toBe(true);
+    const after = store.leadRun("lead1", false)!;
+    expect(after.handoffs.find((h) => h.kind === "summary")!.context).toBe("Final summary.");
+  });
+
+  it("does not capture a swarm summary while another member still works", async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    fake.agents.set("lead1", { terminalId: "lead1", title: null, agent: "claude", state: "done", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    await shim(entry.agentId, "handoff", { to: "checker", context: "done writing" });
+    const checker = store.leadRun("lead1", true)!.members.find((m) => m.role === "checker")!;
+    // The checker returns while the entry member still works.
+    await shim(checker.agentId, "report", { result: "Checked: all green." });
+    fake.idle("lead1");
+    reports.set("lead1", "Stale reply while the writer is still working.");
+    expect(await trySummarize("lead1")).toBe(false);
+    expect(store.leadRun("lead1", false)!.handoffs.some((h) => h.kind === "summary")).toBe(false);
   });
 });
 

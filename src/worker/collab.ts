@@ -1138,9 +1138,15 @@ async function trySummarize(leadId: string): Promise<boolean> {
   if (!newest) return true;
   if (newest.mode === "swarm") {
     if (newest.handoffs.some((handoff) => handoff.kind === "summary")) return true;
-    const returned = newest.handoffs.filter((handoff) => handoff.kind === "return").at(-1);
-    if (!returned) return true;
-    const turn = await turnEnded(leadId, Date.parse(returned.at));
+    const returned = newest.handoffs.filter((handoff) => handoff.kind === "return");
+    if (!returned.length) return true;
+    // The lead sums up once the run is finished and it has collected the results with agent-team wait: before that,
+    // its last reply is the kickoff or a mid-run message, not the summary.
+    const owners = new Set(returned.map((handoff) => handoff.from));
+    const collected = newest.members.filter((member) => owners.has(member.agentId));
+    if (!runFinished(newest) || !collected.length || !collected.every((member) => member.collected)) return false;
+    const since = newest.leadCollectedAt ? Date.parse(newest.leadCollectedAt) : Date.parse(returned.at(-1)!.at);
+    const turn = await turnEnded(leadId, since);
     const summary = turn.ended === true ? turn.text : turn.ended === null && orca().isIdle(leadId) ? await lastMessage(leadId) : null;
     if (!summary) return false;
     await asActor("lead", () => store.mutate(newest.id, (current) => summarizeSwarm(current, summary, now())));

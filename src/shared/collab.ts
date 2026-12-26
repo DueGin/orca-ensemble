@@ -209,6 +209,8 @@ export interface Run {
   leadReadSeq: number;
   /** The round the lead was last told about; 0 when never. */
   notifiedRound: number;
+  /** When the lead last collected results with agent-team wait; "" when never. */
+  leadCollectedAt: string;
   /** The run's data flow, newest last (see flow.ts). */
   events: RunEvent[];
   eventSeq: number;
@@ -284,6 +286,7 @@ export function createRun(input: { id: string; leadAgentId: string; workspaceId:
     leadMailNotified: 0,
     leadReadSeq: 0,
     notifiedRound: 0,
+    leadCollectedAt: "",
     events: [],
     eventSeq: 0,
     batches: [],
@@ -299,6 +302,7 @@ export function normalizeRun(run: Run): Run {
     planApproval: run.planApproval ?? false,
     leadInboxSeq: run.leadInboxSeq ?? 0,
     leadMailNotified: run.leadMailNotified ?? run.leadInboxSeq ?? 0,
+    leadCollectedAt: run.leadCollectedAt ?? "",
     events: Array.isArray(run.events) ? run.events : [],
     batches: Array.isArray(run.batches) ? run.batches : [],
     handoffs: Array.isArray((run as { handoffs?: unknown }).handoffs) ? (run as { handoffs: Handoff[] }).handoffs : [],
@@ -392,7 +396,7 @@ export function roundComplete(run: Run): boolean {
 export function runFinished(run: Run): boolean {
   if (!roundComplete(run)) return false;
   if (run.mode === "delegation") return true;
-  if (run.mode === "swarm") return !openTasks(run).length && !openHandoffs(run).length;
+  if (run.mode === "swarm") return !openTasks(run).length && !openHandoffs(run).length && !undeliveredHandoffs(run).length;
   return run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length && !owingMembers(run).length;
 }
 
@@ -400,13 +404,14 @@ export function workingMembers(run: Run): RunMember[] {
   return run.members.filter(busy);
 }
 
-/** Handoffs in a swarm run that are still in flight (goal/pass not yet returned or delivered). */
+/** Handoffs in a swarm run that are still in flight (goal/pass whose receiver has not yet handed it on or returned it). */
 export function openHandoffs(run: Run): Handoff[] {
   if (run.mode !== "swarm") return [];
-  // A handoff is open if it has kind "goal" or "pass" and no corresponding "return" or "summary" came after it.
-  const done = run.handoffs.some((h) => h.kind === "return" || h.kind === "summary");
-  if (done) return [];
-  return run.handoffs.filter((h) => h.kind === "goal" || h.kind === "pass");
+  return run.handoffs.filter((handoff) => {
+    if (handoff.kind !== "goal" && handoff.kind !== "pass") return false;
+    // Each handoff closes on its own: when its receiver passes the work on or returns it to the lead after receiving it.
+    return !run.handoffs.some((later) => later.seq > handoff.seq && later.from === handoff.to && (later.kind === "pass" || later.kind === "return"));
+  });
 }
 
 /** Tasks still to do: open, or being done. */
@@ -607,7 +612,7 @@ export function summarizeSwarm(run: Run, text: string, now: string): Run {
 
 /** The lead has seen every finished member's result, and the posts up to `readSeq` (all of them when omitted). */
 export function markCollected(run: Run, now: string, readSeq?: number): Run {
-  return { ...run, updatedAt: now, leadReadSeq: Math.max(run.leadReadSeq, readSeq ?? run.posts.at(-1)?.seq ?? 0), members: run.members.map((member) => (busy(member) ? member : { ...member, collected: true })) };
+  return { ...run, updatedAt: now, leadCollectedAt: now, leadReadSeq: Math.max(run.leadReadSeq, readSeq ?? run.posts.at(-1)?.seq ?? 0), members: run.members.map((member) => (busy(member) ? member : { ...member, collected: true })) };
 }
 
 /**
