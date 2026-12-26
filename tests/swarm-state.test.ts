@@ -7,13 +7,17 @@ import {
   finishMember,
   markHandoffDelivered,
   markCollected,
+  MAX_REMINDERS,
   nextStep,
   normalizeRun,
   openHandoffs,
+  owingMembers,
   returnToLead,
   runFinished,
+  stalledHandoffs,
   summarizeSwarm,
   undeliveredHandoffs,
+  updateMember,
   upsertMember,
   type Run,
 } from "../src/shared/collab";
@@ -280,6 +284,51 @@ describe("markCollected (swarm)", () => {
     const collected = markCollected(run, at(9), 0);
     expect(collected.leadCollectedAt).toBe(at(9));
     expect(collected.members[0]!.collected).toBe(true);
+  });
+});
+
+describe("swarm reminders and stalled handoffs", () => {
+  /** m1 handed work to m2 (delivered), then both stopped; m2 still holds the open pass handoff. */
+  function stalledRun(reminders = 0): Run {
+    let run = swarmRun();
+    run = withMember(run, "m1", "writer");
+    run = withMember(run, "m2", "checker");
+    const { run: r1, handoff: goal } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
+    const { run: r2, handoff: pass } = addHandoff(markHandoffDelivered(r1, goal.seq, at(1)), { at: at(1), from: "m1", to: "m2", taskId: null, kind: "pass", context: "p" }, at(1));
+    const delivered = markHandoffDelivered(r2, pass.seq, at(2));
+    let done = finishMember(delivered, "m1", "completed", "done", at(3));
+    done = finishMember(done, "m2", "completed", "stopped", at(3));
+    return reminders ? updateMember(done, "m2", { reminders }, at(4)) : done;
+  }
+
+  it("owes the handoff a done member still holds, until reminders are used up", () => {
+    const fresh = stalledRun();
+    expect(owingMembers(fresh)).toEqual(["m2"]);
+    expect(stalledHandoffs(fresh)).toEqual([]);
+    const used = stalledRun(MAX_REMINDERS);
+    expect(owingMembers(used)).toEqual([]);
+    expect(stalledHandoffs(used).map((handoff) => handoff.seq)).toEqual([2]);
+  });
+
+  it("reminds the member before telling the lead anything", () => {
+    expect(nextStep(stalledRun())).toEqual({ kind: "remind", agentIds: ["m2"] });
+  });
+
+  it("tells the lead the run is not finished once the reminders are used up", () => {
+    const run = stalledRun(MAX_REMINDERS);
+    expect(runFinished(run)).toBe(false);
+    expect(nextStep(run)).toEqual({ kind: "notify-lead" });
+  });
+
+  it("tells the lead all results are back only once every handoff is closed and uncollected", () => {
+    let run = swarmRun();
+    run = withMember(run, "m1", "writer");
+    const { run: r1, handoff: goal } = addHandoff(run, { at: T0, from: "lead1", to: "m1", taskId: null, kind: "goal", context: "g" }, T0);
+    run = returnToLead(markHandoffDelivered(r1, goal.seq, at(1)), "m1", "result", at(2));
+    run = finishMember(run, "m1", "completed", "result", at(2));
+    expect(runFinished(run)).toBe(true);
+    expect(nextStep(run)).toEqual({ kind: "notify-lead" });
+    expect(nextStep(markCollected(run, at(3), 0))).toEqual({ kind: "none" });
   });
 });
 

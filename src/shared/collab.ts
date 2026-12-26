@@ -439,10 +439,25 @@ export function heldTasks(run: Run, agentId: string): BoardTask[] {
   return run.tasks.filter((task) => task.owner === agentId && task.state === "doing" && !waitsForVerdict(task));
 }
 
-/** Idle members of a team or swarm run the plugin wakes: a round prompt couldn't reach them, or they hold a task and have reminders left. */
+/** Idle members of a team or swarm run the plugin wakes: a round prompt couldn't reach them, or they hold a task or an open swarm handoff and have reminders left. */
 export function owingMembers(run: Run): string[] {
   if ((run.mode !== "team" && run.mode !== "swarm") || run.status !== "active") return [];
-  return run.members.filter((member) => member.state === "done" && !member.retired && (member.roundOwed === run.round || (heldTasks(run, member.agentId).length > 0 && member.reminders < MAX_REMINDERS))).map((member) => member.agentId);
+  return run.members.filter((member) => member.state === "done" && !member.retired && (member.roundOwed === run.round || ((heldTasks(run, member.agentId).length > 0 || owedHandoffs(run, member.agentId).length > 0) && member.reminders < MAX_REMINDERS))).map((member) => member.agentId);
+}
+
+/** Swarm: open handoffs a member still holds (handed to it and not yet passed on or returned). */
+export function owedHandoffs(run: Run, agentId: string): Handoff[] {
+  if (run.mode !== "swarm") return [];
+  return openHandoffs(run).filter((handoff) => handoff.to === agentId);
+}
+
+/** Swarm: open handoffs whose receiver stopped without passing them on or returning them, and was reminded as often as it gets. */
+export function stalledHandoffs(run: Run): Handoff[] {
+  if (run.mode !== "swarm") return [];
+  return openHandoffs(run).filter((handoff) => {
+    const member = memberOf(run, handoff.to);
+    return member !== undefined && member.state === "done" && !member.retired && member.reminders >= MAX_REMINDERS;
+  });
 }
 
 /** Tasks held by members that are idle and were reminded as often as they get: the lead wakes them or reassigns the tasks. */
@@ -507,6 +522,13 @@ export function nextStep(run: Run): NextStep {
     // Wake members that received a handoff but are idle (the delivery woke them; this covers a retry).
     const remind = owingMembers(run);
     if (remind.length) return { kind: "remind", agentIds: remind };
+    if (tell) return tell;
+    if (!roundComplete(run)) return { kind: "none" };
+    // The lead hears "all results are back" only once every handoff is closed and delivered; while a member stopped
+    // holding an open handoff and reminders are used up, the lead hears that instead.
+    if (run.notifiedRound >= run.round) return { kind: "none" };
+    if (runFinished(run)) return run.members.some((member) => !member.collected) ? { kind: "notify-lead" } : { kind: "none" };
+    return stalledHandoffs(run).length ? { kind: "notify-lead" } : { kind: "none" };
   }
   if (tell) return tell;
   if (!roundComplete(run)) return { kind: "none" };
