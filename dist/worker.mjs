@@ -13547,12 +13547,14 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       await notRemote(root);
       const settings = await deps.settings();
       const lang = toLanguage(language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
+      const plannerAgent = agent?.trim() || settings.plannerAgent.trim() || "claude";
+      const plannerModel = model?.trim() || settings.plannerModel.trim() || void 0;
       let file = `${TEAMS_DIR}/${teamFileName(name2 || "team")}`;
       for (let index = 2; existsSync4(join7(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name2 || "team"}-${index}`)}`;
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents());
-      await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, model, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-      const { terminalId } = await adapter.launch({ path: root, workspaceId, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]
+      await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, model: plannerModel, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
+      const { terminalId } = await adapter.launch({ path: root, workspaceId, agent: plannerAgent, model: plannerModel, prompt: `[ensemble:${launchId}]
 ${prompt}`, focus: false });
       if (!store2.planner(terminalId)) await store2.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
       return { terminalId, file };
@@ -13659,7 +13661,7 @@ ${prompt}`, focus: false });
 // src/worker/client.ts
 import { realpathSync } from "node:fs";
 var CLIENT_BIN = "orca-ensemble";
-var VALUED = /* @__PURE__ */ new Set(["team", "preset", "mode", "language", "worktree", "timeout"]);
+var VALUED = /* @__PURE__ */ new Set(["team", "preset", "mode", "language", "worktree", "timeout", "name", "agent", "model"]);
 function parseArgs(input) {
   const raw = input;
   const list = Array.isArray(raw?.args) ? raw.args.filter((item) => typeof item === "string") : typeof raw?.text === "string" ? [raw.text] : [];
@@ -13691,6 +13693,12 @@ var CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team in Orca,
 
   ${CLIENT_BIN} projects                         Orca's projects, their team files, and the presets
   ${CLIENT_BIN} presets                          The preset teams: lead, roles, candidates, mode
+  ${CLIENT_BIN} plan <path> [options] <goal>     Have an agent plan a team file for the project with AI
+      --name <name>               name of the new team file (default: team)
+      --agent <agent>             the agent CLI that plans it (default: the "Planner agent" setting, else claude)
+      --model <model>             the planner's model (default: the "Planner model" setting, else the agent's own)
+      --language zh|zh-Hant|en    the language of the team file the planner writes
+      --wait [seconds]            wait until the planner finishes (default 300 s)
   ${CLIENT_BIN} start <path> [options] <request> Start a team session on the request; prints the lead's id
       --preset <name|id>          a preset team (from \`presets\`), in this project or any other
       --team <name|file>          a team file of the project (name or .agents/teams/… path); a preset name works
@@ -13931,6 +13939,40 @@ async function handleClient(request, deps) {
         return { ...waited, text: [...head, "", waited.text].join("\n"), data: { started, ...waited.data } };
       }
       return ok2([...head, `Next: \`${CLIENT_BIN} wait ${started.terminalId}\``], { started });
+    }
+    case "plan": {
+      const [where, ...rest] = words;
+      const goal = rest.join(" ").trim();
+      if (!where || !goal) return fail2(`Usage: ${CLIENT_BIN} plan <project or workspace path> [--name <name>] [--agent <agent>] [--model <model>] <goal>`);
+      const state = await api.state();
+      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where);
+      if (!place) return fail2(`Orca has no project at ${where}. Add the folder to Orca first; \`orca-ensemble projects\` lists them.`);
+      const language = text(flags.language);
+      if (language && !isPromptLanguage(language)) return fail2("--language takes zh, zh-Hant or en.");
+      const agent = text(flags.agent);
+      const model = text(flags.model);
+      const name2 = text(flags.name) ?? "team";
+      const started = await api.planTeam({
+        root: place.path,
+        workspaceId: place.workspaceId ?? null,
+        goal,
+        name: name2,
+        ...language ? { language } : {},
+        ...agent ? { agent } : {},
+        ...model ? { model } : {}
+      });
+      const head = `Planning ${started.file} in ${place.path}${agent ? ` with ${agent}${model ? `/${model}` : ""}` : ""}.`;
+      if (!flags.wait) return ok2([head, `Check the Teams tab in Orca for the result, or run \`${CLIENT_BIN} plan\` again with --wait.`], { planner: started });
+      const seconds = Math.min(Math.max(Number(text(flags.wait) ?? 300) || 300, 5), 3600);
+      const deadline = now2() + seconds * 1e3;
+      for (; ; ) {
+        const job = (await api.state()).planners.find((entry) => entry.terminalId === started.terminalId);
+        if (!job) return fail2(`The planner job for ${started.file} is gone.`);
+        if (job.status === "done") return ok2([head, `${started.file} is ready. Open it from the Teams tab in Orca.`], { planner: job, file: started.file });
+        if (job.status === "failed") return fail2(`${started.file} has problems: ${job.errors.join("; ") || "the planner failed"}.`);
+        if (now2() >= deadline) return ok2([head, `Still planning after ${seconds} s: the planner keeps working in Orca; check the Teams tab.`], { planner: job, file: started.file });
+        await sleep2(2e3);
+      }
     }
     case "status": {
       const found = await lead(words[0]);
@@ -14258,7 +14300,13 @@ async function activate(orca2) {
   const settings = async () => {
     const read = (await orca2.host.call("settings.get", {}).catch(() => ({ settings: {} }))).settings;
     const language = isPromptLanguage(read.language) ? read.language : "auto";
-    return { language, directive: read.nativeDirective !== false, defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "" };
+    return {
+      language,
+      directive: read.nativeDirective !== false,
+      defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "",
+      plannerAgent: typeof read.plannerAgent === "string" ? read.plannerAgent : "",
+      plannerModel: typeof read.plannerModel === "string" ? read.plannerModel : ""
+    };
   };
   const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems });
   for (const [name2, handler] of Object.entries(api)) {
