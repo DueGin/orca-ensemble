@@ -141,6 +141,22 @@
         "type": "string",
         "default": "",
         "placeholder": "web"
+      },
+      {
+        "key": "plannerAgent",
+        "title": "Planner agent",
+        "description": "The agent CLI that \"Plan a team with AI\" runs. Leave empty for claude.",
+        "type": "string",
+        "default": "",
+        "placeholder": "claude"
+      },
+      {
+        "key": "plannerModel",
+        "title": "Planner model",
+        "description": "The model \"Plan a team with AI\" asks the planner agent for. Leave empty for the agent's own default.",
+        "type": "string",
+        "default": "",
+        "placeholder": "sonnet"
       }
     ]
   },

@@ -1616,9 +1616,31 @@ describe("a planner's turn end (#64)", () => {
     expect(job.endedAt).toBeTruthy();
     expect(job.errors[0]).toContain("closed");
     expect(store.planner("term_live")!.status).toBe("planning");
-    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" }), locale: () => "en", problems: () => [] });
     expect(await api.dismissPlanner({ terminalId: "term_p3" })).toEqual({ ok: true });
     expect(store.planner("term_p3")).toBeUndefined();
+  });
+});
+
+describe("planning a team with AI (#69)", () => {
+  const apiWith = (plannerAgent: string, plannerModel: string) =>
+    createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent, plannerModel }), locale: () => "en", problems: () => [] });
+
+  it("uses the planner agent and model from the plugin settings when the caller names neither", async () => {
+    const started = await apiWith("codex", "gpt-5.5").planTeam({ root, goal: "a team", name: "docs" });
+    expect(started.file).toBe(".agents/teams/docs.team.json");
+    expect(fake.launched.at(-1)).toMatchObject({ agent: "codex", model: "gpt-5.5" });
+    expect(store.planner(started.terminalId)).toMatchObject({ status: "planning", file: ".agents/teams/docs.team.json" });
+  });
+
+  it("lets the caller override the settings, and falls back to claude with its own model when nothing is set", async () => {
+    const api = apiWith("codex", "gpt-5.5");
+    await api.planTeam({ root, goal: "a team", name: "one", agent: "opencode", model: "qwen-max" });
+    expect(fake.launched.at(-1)).toMatchObject({ agent: "opencode", model: "qwen-max" });
+    await apiWith("", "").planTeam({ root, goal: "a team", name: "two" });
+    const launch = fake.launched.at(-1)!;
+    expect(launch.agent).toBe("claude");
+    expect(launch.model).toBeUndefined();
   });
 });
 
@@ -1715,7 +1737,7 @@ describe("dead lead notifications and cascade run shutdown", () => {
     run = claimTask(run, "term_w", "T1", at).run;
     await store.create(run);
 
-    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" }), locale: () => "en", problems: () => [] });
     await api.endSession({ terminalId: "lead1" });
 
     const closed = store.get("run_cascade")!;
@@ -1745,7 +1767,7 @@ describe("dead lead notifications and cascade run shutdown", () => {
       return launch(input);
     });
     const close = vi.spyOn(fake, "closeTerminal").mockResolvedValue(undefined);
-    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" }), locale: () => "en", problems: () => [] });
 
     const kickoff = mode === "swarm"
       ? shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" })
@@ -1834,7 +1856,7 @@ describe("api.state stays under Orca's 1 MB reply cap (#58)", () => {
         },
       },
     };
-    return createApi({ adapter: new OrcaAdapter(host), store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "" }), locale: () => "en", problems: () => [] });
+    return createApi({ adapter: new OrcaAdapter(host), store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" }), locale: () => "en", problems: () => [] });
   };
 
   it("leaves an ended lead's finished run out of state, and session still returns it", async () => {

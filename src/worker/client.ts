@@ -26,7 +26,7 @@ export interface ClientDeps {
 type Args = { words: string[]; flags: Record<string, string | true> };
 
 /** Flags that take a value: `--team web`. The rest (`--open`, `--all`, `--wait`) are switches. */
-const VALUED: ReadonlySet<string> = new Set(["team", "preset", "mode", "language", "worktree", "timeout"]);
+const VALUED: ReadonlySet<string> = new Set(["team", "preset", "mode", "language", "worktree", "timeout", "name", "agent", "model"]);
 
 /** The command line after the command: `--name value`, `--name=value`, `--flag`, and the rest as words. */
 export function parseArgs(input: unknown): Args {
@@ -63,6 +63,12 @@ export const CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team
 
   ${CLIENT_BIN} projects                         Orca's projects, their team files, and the presets
   ${CLIENT_BIN} presets                          The preset teams: lead, roles, candidates, mode
+  ${CLIENT_BIN} plan <path> [options] <goal>     Have an agent plan a team file for the project with AI
+      --name <name>               name of the new team file (default: team)
+      --agent <agent>             the agent CLI that plans it (default: the "Planner agent" setting, else claude)
+      --model <model>             the planner's model (default: the "Planner model" setting, else the agent's own)
+      --language zh|zh-Hant|en    the language of the team file the planner writes
+      --wait [seconds]            wait until the planner finishes (default 300 s)
   ${CLIENT_BIN} start <path> [options] <request> Start a team session on the request; prints the lead's id
       --preset <name|id>          a preset team (from \`presets\`), in this project or any other
       --team <name|file>          a team file of the project (name or .agents/teams/… path); a preset name works
@@ -345,6 +351,41 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
         return { ...waited, text: [...head, "", waited.text].join("\n"), data: { started, ...(waited.data as object) } };
       }
       return ok([...head, `Next: \`${CLIENT_BIN} wait ${started.terminalId}\``], { started });
+    }
+
+    case "plan": {
+      const [where, ...rest] = words;
+      const goal = rest.join(" ").trim();
+      if (!where || !goal) return fail(`Usage: ${CLIENT_BIN} plan <project or workspace path> [--name <name>] [--agent <agent>] [--model <model>] <goal>`);
+      const state = await api.state();
+      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where);
+      if (!place) return fail(`Orca has no project at ${where}. Add the folder to Orca first; \`orca-ensemble projects\` lists them.`);
+      const language = text(flags.language);
+      if (language && !isPromptLanguage(language)) return fail("--language takes zh, zh-Hant or en.");
+      const agent = text(flags.agent);
+      const model = text(flags.model);
+      const name = text(flags.name) ?? "team";
+      const started = await api.planTeam({
+        root: place.path,
+        workspaceId: place.workspaceId ?? null,
+        goal,
+        name,
+        ...(language ? { language: language as PromptLanguage } : {}),
+        ...(agent ? { agent } : {}),
+        ...(model ? { model } : {}),
+      });
+      const head = `Planning ${started.file} in ${place.path}${agent ? ` with ${agent}${model ? `/${model}` : ""}` : ""}.`;
+      if (!flags.wait) return ok([head, `Check the Teams tab in Orca for the result, or run \`${CLIENT_BIN} plan\` again with --wait.`], { planner: started });
+      const seconds = Math.min(Math.max(Number(text(flags.wait) ?? 300) || 300, 5), 3600);
+      const deadline = now() + seconds * 1000;
+      for (;;) {
+        const job = (await api.state()).planners.find((entry) => entry.terminalId === started.terminalId);
+        if (!job) return fail(`The planner job for ${started.file} is gone.`);
+        if (job.status === "done") return ok([head, `${started.file} is ready. Open it from the Teams tab in Orca.`], { planner: job, file: started.file });
+        if (job.status === "failed") return fail(`${started.file} has problems: ${job.errors.join("; ") || "the planner failed"}.`);
+        if (now() >= deadline) return ok([head, `Still planning after ${seconds} s: the planner keeps working in Orca; check the Teams tab.`], { planner: job, file: started.file });
+        await sleep(2000);
+      }
     }
 
     case "status": {

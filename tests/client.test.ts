@@ -31,20 +31,27 @@ const lead = (over: Partial<LeadView> = {}): LeadView => ({
 
 const project: ProjectView = { id: "p1", name: "app", path: "/code/app", kind: "git", hostId: "local", teams: [{ file: ".agents/teams/web.team.json", title: "web", errors: [], mode: "auto" }, { file: ".agents/teams/docs.team.json", title: "docs", errors: [], mode: "delegation" }] };
 
-function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states?: string[]; session?: (calls: number) => LeadView | null; members?: { state: string; collected: boolean }[][] } = {}) {
+function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states?: string[]; session?: (calls: number) => LeadView | null; members?: { state: string; collected: boolean }[][]; planners?: { terminalId: string; file: string; goal: string; status: "planning" | "done" | "failed"; errors: string[]; startedAt: string }[][] } = {}) {
   const started: StartInput[] = [];
+  const planned: Record<string, unknown>[] = [];
   const sent: [string, string][] = [];
   let clock = 0;
   let stateCalls = 0;
   let sessionCalls = 0;
   let detailCalls = 0;
+  let plannerCalls = 0;
   const states = options.states ?? [];
+  const planners = options.planners ?? [];
   const api = {
-    state: async () => ({ leads: options.leads ?? [], projects: options.projects ?? [project], presets: [
+    state: async () => ({ leads: options.leads ?? [], projects: options.projects ?? [project], planners: planners[Math.min(plannerCalls++, planners.length - 1)] ?? [], presets: [
       { id: "p-9", team: { ...team, name: "Fast pair", candidates: [{ name: "", agent: "codex", model: "gpt-5.5", notes: "" }] }, updatedAt: "" },
       { id: "p-7", team: { ...team, name: "Fast review", mode: "delegation" }, updatedAt: "" },
       { id: "p-5", team: { ...team, name: "web" }, updatedAt: "" },
-    ], settings: { language: "auto", directive: true, defaultTeam: "" } }),
+    ], settings: { language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" } }),
+    planTeam: async (input: Record<string, unknown>) => {
+      planned.push(input);
+      return { terminalId: "term_plan1", file: `.agents/teams/${String(input.name ?? "team")}.team.json` };
+    },
     start: async (input: StartInput) => {
       started.push(input);
       return { terminalId: "term_new", workspaceId: "w1", path: input.workspacePath ?? "/wt/new" };
@@ -72,8 +79,33 @@ function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states
     now: () => clock,
   };
   const run = (command: string, ...args: string[]) => handleClient({ command, input: { args }, terminalId: null, workspaceId: null, userDataPath: null, cwd: "/", client: true }, deps);
-  return { run, started, sent };
+  return { run, started, sent, planned };
 }
+
+describe("planning a team with AI (#69)", () => {
+  it("plans in the project the path is in, forwarding the agent, model, name and language", async () => {
+    const { run, planned } = harness();
+    expect((await run("help")).text).toContain("plan <path>");
+    const answer = await run("plan", "/code/app", "--name", "docs", "--agent", "codex", "--model", "gpt-5.5", "--language", "zh-Hant", "Plan", "the", "docs", "team");
+    expect(answer.isError).toBe(false);
+    expect(answer.text).toContain("Planning .agents/teams/docs.team.json in /code/app with codex/gpt-5.5.");
+    expect(planned).toEqual([{ root: "/code/app", workspaceId: null, goal: "Plan the docs team", name: "docs", language: "zh-Hant", agent: "codex", model: "gpt-5.5" }]);
+  });
+
+  it("needs a path and a goal, and waits for the planner with --wait", async () => {
+    const { run } = harness();
+    expect((await run("plan", "/code/app")).isError).toBe(true);
+    const job = { terminalId: "term_plan1", file: ".agents/teams/team.team.json", goal: "g", status: "planning" as const, errors: [], startedAt: "2026-12-26T00:00:00Z" };
+    const { run: waiting } = harness({ planners: [[job], [{ ...job, status: "done" }]] });
+    const answer = await waiting("plan", "/code/app", "--wait", "30", "A", "team");
+    expect(answer.isError).toBe(false);
+    expect(answer.text).toContain(".agents/teams/team.team.json is ready.");
+    const { run: failing } = harness({ planners: [[{ ...job, status: "failed", errors: ["not valid JSON"] }]] });
+    const failed = await failing("plan", "/code/app", "--wait", "30", "A", "team");
+    expect(failed.isError).toBe(true);
+    expect(failed.text).toContain("not valid JSON");
+  });
+});
 
 describe("orca-ensemble's arguments", () => {
   it("takes values only for flags that have them, so a switch never swallows the request", () => {

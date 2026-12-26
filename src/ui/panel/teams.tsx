@@ -5,6 +5,7 @@ import type { AppState } from "../../shared/views";
 import { t } from "../i18n";
 import { Badge, Button, Empty, Icon, Spinner } from "../kit";
 import { call } from "../orca";
+import { AgentModelPicker } from "../team/controls";
 import { useTeamFiles } from "./team-files";
 
 function Summary({ team }: { team: Team }) {
@@ -28,6 +29,8 @@ export function TeamsTab({ state, refresh, onEditPreset }: { state: AppState; re
   const [confirming, setConfirming] = useState<string | null>(null);
   const [goal, setGoal] = useState("");
   const [planName, setPlanName] = useState("");
+  const [planAgent, setPlanAgent] = useState(state.settings.plannerAgent);
+  const [planModel, setPlanModel] = useState(state.settings.plannerModel);
   const [planning, setPlanning] = useState(false);
   const [renaming, setRenaming] = useState<{ id: string; name: string; error: string | null } | null>(null);
   useEffect(load, [state.presets.length]);
@@ -98,11 +101,14 @@ export function TeamsTab({ state, refresh, onEditPreset }: { state: AppState; re
           </div>
           <span className="tiny muted">{t("app.teams.planHint")}</span>
           <textarea className="textarea" rows={2} value={goal} placeholder={t("app.teams.planGoalHint")} onChange={(event) => setGoal(event.target.value)} />
+          <AgentModelPicker agent={planAgent} model={planModel} onChange={(nextAgent, nextModel) => { setPlanAgent(nextAgent); setPlanModel(nextModel); }} />
           <div className="row">
             <input className="input" value={planName} placeholder={t("app.teams.newName")} onChange={(event) => setPlanName(event.target.value)} />
             <Button icon="sparkles" disabled={planning} onClick={() => {
               setPlanning(true);
-              void call("planTeam", { root, workspaceId: state.focused?.workspaceId ?? undefined, goal, name: planName.trim() || "team" }).then(() => { setGoal(""); refresh(); }, (reason: unknown) => setError(String(reason))).finally(() => setPlanning(false));
+              const agent = planAgent.trim();
+              const model = planModel.trim();
+              void call("planTeam", { root, workspaceId: state.focused?.workspaceId ?? undefined, goal, name: planName.trim() || "team", ...(agent ? { agent } : {}), ...(model ? { model } : {}) }).then(() => { setGoal(""); refresh(); }, (reason: unknown) => setError(String(reason))).finally(() => setPlanning(false));
             }}>{t("app.teams.planGo")}</Button>
           </div>
           {state.planners.map((job) => (
