@@ -414,6 +414,7 @@ function createRun(input) {
     leadMailNotified: 0,
     leadReadSeq: 0,
     notifiedRound: 0,
+    leadCollectedAt: "",
     events: [],
     eventSeq: 0,
     batches: [],
@@ -421,18 +422,33 @@ function createRun(input) {
   };
 }
 function normalizeRun(run) {
+  const legacyOwed = /* @__PURE__ */ new Map();
+  for (const member of run.members) {
+    if (typeof member.handoffOwed === "number" && member.handoffOwed > 0) legacyOwed.set(member.agentId, member.handoffOwed);
+  }
+  const known = new Set(run.members.map((member) => member.agentId));
+  const rawHandoffs = Array.isArray(run.handoffs) ? run.handoffs : [];
   return {
     ...run,
     language: run.language ?? "en",
     planApproval: run.planApproval ?? false,
     leadInboxSeq: run.leadInboxSeq ?? 0,
     leadMailNotified: run.leadMailNotified ?? run.leadInboxSeq ?? 0,
+    leadCollectedAt: run.leadCollectedAt ?? "",
     events: Array.isArray(run.events) ? run.events : [],
     batches: Array.isArray(run.batches) ? run.batches : [],
-    handoffs: Array.isArray(run.handoffs) ? run.handoffs : [],
+    handoffs: rawHandoffs.map((handoff2) => {
+      if (handoff2.kind !== "goal" && handoff2.kind !== "pass") return handoff2;
+      if ("deliveredAt" in handoff2) return handoff2;
+      const pending = !known.has(handoff2.to) || legacyOwed.get(handoff2.to) === handoff2.seq;
+      return { ...handoff2, deliveredAt: pending ? null : handoff2.at };
+    }),
     eventSeq: run.eventSeq ?? (Array.isArray(run.events) ? run.events.at(-1)?.seq ?? 0 : 0),
     tasks: (Array.isArray(run.tasks) ? run.tasks : []).map((task) => ({ ...task, plan: task.plan ? { ...task.plan, delivered: task.plan.delivered ?? true } : null, feedback: task.feedback ?? "", returnedBy: task.returnedBy ?? null })),
-    members: run.members.map((member) => ({ ...member, dispatches: member.dispatches ?? 0, inboxSeq: member.inboxSeq ?? 0, retired: member.retired ?? false, attentionTold: member.attentionTold ?? "", reminders: member.reminders ?? 0, roundOwed: member.roundOwed ?? 0, handoffOwed: member.handoffOwed ?? 0 }))
+    members: run.members.map((member) => {
+      const { handoffOwed: _legacy, ...rest } = member;
+      return { ...rest, dispatches: rest.dispatches ?? 0, inboxSeq: rest.inboxSeq ?? 0, retired: rest.retired ?? false, attentionTold: rest.attentionTold ?? "", reminders: rest.reminders ?? 0, roundOwed: rest.roundOwed ?? 0 };
+    })
   };
 }
 function memberOf(run, agentId) {
@@ -442,7 +458,7 @@ function updateMember(run, agentId, patch, now2) {
   return { ...run, updatedAt: now2, members: run.members.map((member) => member.agentId === agentId ? { ...member, ...patch } : member) };
 }
 function upsertMember(run, member, now2) {
-  const fresh = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now2, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0, handoffOwed: 0 };
+  const fresh = { ...member, state: "working", result: null, collected: false, doneRound: 0, readSeq: memberOf(run, member.agentId)?.readSeq ?? 0, nudges: 0, dispatchedAt: now2, dispatches: 0, inboxSeq: memberOf(run, member.agentId)?.inboxSeq ?? 0, retired: false, attentionTold: "", reminders: 0, roundOwed: 0 };
   const exists = memberOf(run, member.agentId) !== void 0;
   return { ...run, updatedAt: now2, members: exists ? run.members.map((entry) => entry.agentId === member.agentId ? fresh : entry) : [...run.members, fresh] };
 }
@@ -492,7 +508,7 @@ function roundComplete(run) {
 function runFinished(run) {
   if (!roundComplete(run)) return false;
   if (run.mode === "delegation") return true;
-  if (run.mode === "swarm") return !openTasks(run).length && !openHandoffs(run).length;
+  if (run.mode === "swarm") return !openTasks(run).length && !openHandoffs(run).length && !undeliveredHandoffs(run).length;
   return run.round >= run.rounds && !dispatchPlan(run).length && !pendingPlans(run).length && !undeliveredVerdicts(run).length && !owingMembers(run).length;
 }
 function workingMembers(run) {
@@ -500,9 +516,10 @@ function workingMembers(run) {
 }
 function openHandoffs(run) {
   if (run.mode !== "swarm") return [];
-  const done = run.handoffs.some((h) => h.kind === "return" || h.kind === "summary");
-  if (done) return [];
-  return run.handoffs.filter((h) => h.kind === "goal" || h.kind === "pass");
+  return run.handoffs.filter((handoff2) => {
+    if (handoff2.kind !== "goal" && handoff2.kind !== "pass") return false;
+    return !run.handoffs.some((later) => later.seq > handoff2.seq && later.from === handoff2.to && (later.kind === "pass" || later.kind === "return"));
+  });
 }
 function openTasks(run) {
   return run.tasks.filter((task) => task.state === "todo" || task.state === "doing");
@@ -601,24 +618,18 @@ function summarizeBatch(run, text2, now2) {
 }
 function addHandoff(run, handoff2, now2) {
   const seq = (run.handoffs.at(-1)?.seq ?? 0) + 1;
-  const fresh = { ...handoff2, seq };
-  let next = { ...run, updatedAt: now2, handoffs: [...run.handoffs, fresh] };
-  if (handoff2.kind === "goal" || handoff2.kind === "pass") {
-    next = { ...next, members: next.members.map((member) => member.agentId === handoff2.to ? { ...member, handoffOwed: seq } : member) };
-  }
-  return { run: next, handoff: fresh };
+  const fresh = { ...handoff2, seq, deliveredAt: handoff2.kind === "goal" || handoff2.kind === "pass" ? handoff2.deliveredAt ?? null : handoff2.deliveredAt };
+  return { run: { ...run, updatedAt: now2, handoffs: [...run.handoffs, fresh] }, handoff: fresh };
 }
 function undeliveredHandoffs(run) {
-  const owed = new Set(run.members.filter((member) => member.handoffOwed > 0).map((member) => member.handoffOwed));
-  const known = new Set(run.members.map((member) => member.agentId));
-  return run.handoffs.filter((handoff2) => (handoff2.kind === "goal" || handoff2.kind === "pass") && (owed.has(handoff2.seq) || !known.has(handoff2.to)));
+  return run.handoffs.filter((handoff2) => (handoff2.kind === "goal" || handoff2.kind === "pass") && !handoff2.deliveredAt);
 }
 function resolveHandoff(run, seq, agentId, now2) {
   const pointed = { ...run, updatedAt: now2, handoffs: run.handoffs.map((handoff2) => handoff2.seq === seq ? { ...handoff2, to: agentId } : handoff2) };
   return markHandoffDelivered(pointed, seq, now2);
 }
 function markHandoffDelivered(run, seq, now2) {
-  return { ...run, updatedAt: now2, members: run.members.map((member) => member.handoffOwed === seq ? { ...member, handoffOwed: 0 } : member) };
+  return { ...run, updatedAt: now2, handoffs: run.handoffs.map((handoff2) => handoff2.seq === seq ? { ...handoff2, deliveredAt: now2 } : handoff2) };
 }
 function returnToLead(run, agentId, text2, now2) {
   return addHandoff(run, { at: now2, from: agentId, to: run.leadAgentId, taskId: null, kind: "return", context: excerpt(text2, 4e3) }, now2).run;
@@ -630,7 +641,7 @@ function summarizeSwarm(run, text2, now2) {
   return addHandoff(run, { at: now2, from: run.leadAgentId, to: run.leadAgentId, taskId: null, kind: "summary", context: excerpt(text2, 8e3) }, now2).run;
 }
 function markCollected(run, now2, readSeq) {
-  return { ...run, updatedAt: now2, leadReadSeq: Math.max(run.leadReadSeq, readSeq ?? run.posts.at(-1)?.seq ?? 0), members: run.members.map((member) => busy(member) ? member : { ...member, collected: true }) };
+  return { ...run, updatedAt: now2, leadCollectedAt: now2, leadReadSeq: Math.max(run.leadReadSeq, readSeq ?? run.posts.at(-1)?.seq ?? 0), members: run.members.map((member) => busy(member) ? member : { ...member, collected: true }) };
 }
 function finishMember(run, agentId, outcome, lastMessage2, now2) {
   const member = memberOf(run, agentId);
@@ -9285,7 +9296,9 @@ function cliFromEnv(env = process.env, os = platform()) {
 }
 function cliOnPath(env = process.env, os = platform()) {
   if (os === "win32") return null;
-  const name2 = orcaCliName(os);
+  return onPath(orcaCliName(os), env);
+}
+function onPath(name2, env) {
   for (const dir of (env.PATH ?? "").split(delimiter)) {
     if (!dir) continue;
     const candidate = join3(dir, name2);
@@ -9300,7 +9313,7 @@ function windowsVar(env, name2) {
 }
 function cliCommand(cli, args, profile, os = platform(), env = process.env) {
   if (os !== "win32") {
-    return { file: "/bin/bash", args: [cli, ...args], options: { env: { HOME: homedir2(), PATH: `${posix3.dirname(cli)}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
+    return { file: cli, args, options: { env: { HOME: homedir2(), PATH: `${posix3.dirname(cli)}:${env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin"}`, TMPDIR: env.TMPDIR ?? "/tmp", ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
   }
   const kept = Object.fromEntries(Object.entries(env).filter(([key2, value]) => value && WINDOWS_ENV.has(key2.toUpperCase())));
   const systemRoot = windowsVar(env, "SystemRoot") ?? "C:\\Windows";
@@ -9320,7 +9333,7 @@ function senderCommand(os = platform()) {
 }
 function listModelsCommand(agent, os = platform(), env = process.env, line = `${agent} --list-models`) {
   if (os === "win32") return { file: windowsVar(env, "ComSpec") ?? "cmd.exe", args: ["/d", "/s", "/c", line] };
-  const shell = env.SHELL && existsSync3(env.SHELL) ? env.SHELL : "/bin/zsh";
+  const shell = (env.SHELL && existsSync3(env.SHELL) ? env.SHELL : null) ?? (os === "darwin" ? "/bin/zsh" : onPath("bash", env)) ?? "/bin/sh";
   return { file: shell, args: ["-lc", line] };
 }
 function deferOpenCodeFocus(agent, surface) {
@@ -10584,6 +10597,12 @@ var Store = class {
       index.planners[job.terminalId] = job;
     });
   }
+  /** Forgets a planner job (dismissed from the panel). */
+  removePlanner(terminalId) {
+    return this.updateIndex((index) => {
+      delete index.planners[terminalId];
+    });
+  }
   setMember(member) {
     return this.updateIndex((index) => {
       index.members[member.terminalId] = member;
@@ -11403,6 +11422,7 @@ async function moveAlong(runId, depth) {
   const run = store.get(runId);
   if (taken.kind === "handoff") {
     const P = promptsFor(run.language);
+    let deliveredAny = false;
     for (const { seq, handoff: handoff2 } of taken.handoffs) {
       const receiver = run.members.find((entry) => entry.agentId === handoff2.to);
       const task = handoff2.taskId ? taskOf(run, handoff2.taskId) : null;
@@ -11413,23 +11433,28 @@ async function moveAlong(runId, depth) {
       const spec = ctx ? roleSpec(ctx, receiver?.role ?? handoff2.to) : null;
       let delivered = false;
       let agentId = receiver?.agentId ?? "";
-      if (receiver) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
-      if (!delivered && spec) {
+      let startedTitle = null;
+      const usable = receiver && !receiver.retired && receiver.state !== "failed";
+      if (usable) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
+      if (!delivered && !usable && spec) {
         const started = await dispatch(ctx, run.leadAgentId, spec, msg, run.language).catch(() => null);
         if (started) {
           agentId = started.agentId;
+          startedTitle = started.title;
           delivered = true;
         }
       }
       if (delivered) {
+        deliveredAny = true;
         await store.mutate(runId, (current) => {
-          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec.name, agentId, title: spec.name, task: "" }, now());
-          return resolveHandoff(withMember, seq, agentId, now());
+          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec.name, agentId, title: startedTitle ?? spec.name, task: "" }, now());
+          const woken = updateMember(withMember, agentId, { state: "working", collected: false, dispatchedAt: now() }, now());
+          return resolveHandoff(woken, seq, agentId, now());
         });
         await store.log(runId, [{ component: "handoffs", action: "handoff", direction: "out", from: "plugin", to: [agentId], subject: `H${seq}`, note: "" }]);
       }
     }
-    await advance(runId, depth + 1);
+    if (deliveredAny) await advance(runId, depth + 1);
     return;
   }
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
@@ -11467,6 +11492,7 @@ async function finishIfCurrent(runId, seen, endedAt, outcome, message) {
   return after;
 }
 var GONE_NOTE = "(the member's agent stopped or its terminal was closed)";
+var PLANNER_GONE_NOTE = "Planner terminal closed before finishing.";
 function workedFor(since, at = Date.now()) {
   const ms = Math.max(0, at - Date.parse(since));
   if (!Number.isFinite(ms)) return "an unknown time";
@@ -11613,6 +11639,20 @@ async function onAgentStatus(payload) {
     if (led) await advance(led.id);
   }
 }
+async function reapGonePlanners(store2, adapter, missing) {
+  const seenRecently = (id) => Date.now() - (adapter.agents.get(id)?.at ?? 0) < 12e4;
+  for (const job of store2.planners().filter((entry) => entry.status === "planning")) {
+    if (seenRecently(job.terminalId) || await adapter.terminalAlive(job.terminalId).catch(() => true)) {
+      missing.delete(job.terminalId);
+      continue;
+    }
+    if (missing.has(job.terminalId)) {
+      await store2.setPlanner({ ...job, status: "failed", errors: [PLANNER_GONE_NOTE], endedAt: now() });
+      missing.delete(job.terminalId);
+    } else missing.add(job.terminalId);
+  }
+  for (const id of missing) if (store2.planner(id)?.status !== "planning") missing.delete(id);
+}
 async function finishPlanner(terminalId) {
   const job = store.planner(terminalId);
   if (!job || job.status !== "planning") return;
@@ -11638,9 +11678,13 @@ async function trySummarize(leadId) {
   if (!newest) return true;
   if (newest.mode === "swarm") {
     if (newest.handoffs.some((handoff2) => handoff2.kind === "summary")) return true;
-    const returned = newest.handoffs.filter((handoff2) => handoff2.kind === "return").at(-1);
-    if (!returned) return true;
-    const turn2 = await turnEnded(leadId, Date.parse(returned.at));
+    const returned = newest.handoffs.filter((handoff2) => handoff2.kind === "return");
+    if (!returned.length) return true;
+    const owners = new Set(returned.map((handoff2) => handoff2.from));
+    const collected2 = newest.members.filter((member) => owners.has(member.agentId));
+    if (!runFinished(newest) || !collected2.length || !collected2.every((member) => member.collected)) return false;
+    const since = newest.leadCollectedAt ? Date.parse(newest.leadCollectedAt) : Date.parse(returned.at(-1).at);
+    const turn2 = await turnEnded(leadId, since);
     const summary2 = turn2.ended === true ? turn2.text : turn2.ended === null && orca().isIdle(leadId) ? await lastMessage(leadId) : null;
     if (!summary2) return false;
     await asActor("lead", () => store.mutate(newest.id, (current) => summarizeSwarm(current, summary2, now())));
@@ -12891,7 +12935,9 @@ ${tr("Claimed paths", "已认领的路径", "已認領的路徑")}: ${run.claims
         const withMember = receiver && !memberOf(current, receiver.agentId) ? upsertMember(current, { role: receiver.role, agentId: receiver.agentId, title: receiver.title, task: "" }, now()) : current;
         const { run: withHandoff, handoff: handoff2 } = addHandoff(withMember, { at: now(), from: agent.id, to: receiver?.agentId ?? spec.name, taskId: taskId ?? null, kind: "pass", context: excerpt(context, 2e3) }, now());
         const moved = taskId && receiver ? handOverTask(withHandoff, taskOf(withHandoff, taskId), agent.id, receiver, now()) : withHandoff;
-        return delivered ? markHandoffDelivered(moved, handoff2.seq, now()) : moved;
+        if (!delivered || !receiver) return moved;
+        const woken = updateMember(moved, receiver.agentId, { state: "working", collected: false, dispatchedAt: now() }, now());
+        return markHandoffDelivered(woken, handoff2.seq, now());
       });
       await advance(run.id);
       return withMail(run.id, agent.id, ok(delivered ? tr(`Handed off to ${to}. End your turn now.`, `已交给 ${to}。请现在结束你的回合。`, `已交給 ${to}。請現在結束你的回合。`) : tr(`Handoff recorded for ${to}; the plugin will deliver it once they are free. End your turn now.`, `已记录给 ${to} 的交接；插件会在对方空闲时送达。请现在结束你的回合。`, `已記錄給 ${to} 的交接；外掛會在對方閒置時送達。請現在結束你的回合。`)));
@@ -13423,6 +13469,11 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
 ${prompt}`, focus: false });
       if (!store2.planner(terminalId)) await store2.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
       return { terminalId, file };
+    },
+    /** Forgets a planner job row (failed, finished or stuck) from the panel. */
+    dismissPlanner: async ({ terminalId }) => {
+      await store2.removePlanner(terminalId);
+      return { ok: true };
     },
     createTeam: async ({ root, name: name2, presetId }) => {
       await notRemote(root);
@@ -14245,6 +14296,7 @@ async function activate(orca2) {
   }
   const stopSweep = startSweep();
   const missingLeads = /* @__PURE__ */ new Set();
+  const missingPlanners = /* @__PURE__ */ new Set();
   let checkingLiveness = false;
   const liveness = setInterval(() => {
     if (checkingLiveness) return;
@@ -14262,6 +14314,7 @@ async function activate(orca2) {
           missingLeads.delete(lead.terminalId);
         } else missingLeads.add(lead.terminalId);
       }
+      await reapGonePlanners(store2, adapter, missingPlanners).catch(() => void 0);
       await store2.prune();
     })().catch(() => void 0).finally(() => {
       checkingLiveness = false;
