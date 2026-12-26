@@ -11,7 +11,7 @@ import { LAUNCH_MARKER, onAgentLaunch, onAgentPrompt, OPENCODE_HOOK_BUDGET_MS, p
 import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
-import { addHandoff, addTasks, claimTask, createRun, finishMember, openHandoffs, undeliveredHandoffs, updateMember, upsertMember, type Run } from "../src/shared/collab";
+import { addHandoff, addTasks, claimTask, createRun, finishMember, MAX_REMINDERS, openHandoffs, undeliveredHandoffs, updateMember, upsertMember, type Run } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
 
 const worker: OrcaWorker = {
@@ -891,6 +891,71 @@ describe("swarm mode through agent-team", () => {
     expect(fresh.title).toBe("checker 2");
     expect(fresh.state).toBe("working");
     expect(undeliveredHandoffs(after)).toHaveLength(0);
+  });
+
+  it("reminds a swarm member whose turn ended while it still holds a handoff, and keeps the handoff open", async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    const runId = store.leadRun("lead1", true)!.id;
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    await shim(entry.agentId, "handoff", { to: "checker", context: "first pass" });
+    const checker = store.get(runId)!.members.find((m) => m.role === "checker")!;
+    // The checker worked for a minute, then its turn ended without reporting or handing the work on.
+    await store.mutate(runId, (current) => updateMember(current, checker.agentId, { dispatchedAt: new Date(Date.now() - 60_000).toISOString() }, new Date().toISOString()));
+    await onAgentStatus({ terminalId: checker.agentId, state: "working" });
+    fake.idle(checker.agentId);
+    await onAgentStatus({ terminalId: checker.agentId, state: "done" });
+    expect(fake.sent.at(-1)).toMatchObject({ terminalId: checker.agentId });
+    expect(fake.sent.at(-1)!.text).toContain("your turn ended while you still hold the work");
+    expect(store.get(runId)!.members.find((m) => m.agentId === checker.agentId)).toMatchObject({ state: "working", reminders: 1 });
+    // The handoff stays open: the work is not done until the checker passes it on or reports.
+    expect(openHandoffs(store.get(runId)!).map((h) => h.to)).toEqual([checker.agentId]);
+    expect(store.get(runId)!.handoffs.some((h) => h.kind === "summary")).toBe(false);
+  });
+
+  it("tells the lead a swarm is not finished once a member stopped holding a handoff, and records no summary", async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    const runId = store.leadRun("lead1", true)!.id;
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    fake.agents.set("lead1", { terminalId: "lead1", title: null, agent: "claude", state: "done", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    await shim(entry.agentId, "handoff", { to: "checker", context: "first pass" });
+    await shim(entry.agentId, "report", { result: "Wrote notes/a.txt" });
+    const checker = store.get(runId)!.members.find((m) => m.role === "checker")!;
+    const checkerTurnEnds = async () => {
+      await store.mutate(runId, (current) => updateMember(current, checker.agentId, { dispatchedAt: new Date(Date.now() - 60_000).toISOString() }, new Date().toISOString()));
+      await onAgentStatus({ terminalId: checker.agentId, state: "working" });
+      fake.idle(checker.agentId);
+      await onAgentStatus({ terminalId: checker.agentId, state: "done" });
+    };
+    for (let i = 0; i < MAX_REMINDERS; i += 1) await checkerTurnEnds();
+    expect(store.get(runId)!.members.find((m) => m.agentId === checker.agentId)!.reminders).toBe(MAX_REMINDERS);
+    expect(fake.sent.filter((sent) => sent.terminalId === "lead1")).toEqual([]);
+    // Reminders are used up: the lead hears the run is not finished, not that every result is back.
+    await checkerTurnEnds();
+    const notice = fake.sent.filter((sent) => sent.terminalId === "lead1").at(-1)!;
+    expect(notice.text).toContain("is not finished");
+    expect(notice.text).toContain(`H2 (checker)`);
+    expect(notice.text).not.toContain("all members have reported back");
+    const after = store.get(runId)!;
+    expect(after.events.at(-1)).toMatchObject({ component: "handoffs", action: "notify", subject: "not finished" });
+    // Collecting and replying doesn't turn the open handoff into a finished run: no summary is recorded.
+    const waited = await shim("lead1", "wait", {});
+    expect(waited.text).toContain("The swarm run is not finished.");
+    fake.idle("lead1");
+    reports.set("lead1", "Partial summary.");
+    expect(await trySummarize("lead1")).toBe(false);
+    expect(store.get(runId)!.handoffs.some((h) => h.kind === "summary")).toBe(false);
   });
 });
 
