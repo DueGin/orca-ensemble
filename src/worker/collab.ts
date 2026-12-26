@@ -838,6 +838,7 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
   const run = store.get(runId)!;
   if (taken.kind === "handoff") {
     const P = promptsFor(run.language);
+    let deliveredAny = false;
     for (const { seq, handoff } of taken.handoffs) {
       const receiver = run.members.find((entry) => entry.agentId === handoff.to);
       const task = handoff.taskId ? taskOf(run, handoff.taskId) : null;
@@ -848,24 +849,31 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
       const spec = ctx ? roleSpec(ctx, receiver?.role ?? handoff.to) : null;
       let delivered = false;
       let agentId = receiver?.agentId ?? "";
-      // An idle receiver takes the note; a busy one, or a role with no member yet, gets a member started with it.
-      if (receiver) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
-      if (!delivered && spec) {
+      let startedTitle: string | null = null;
+      // A live receiver takes the note when idle; a busy one keeps it queued for its turn end. Only a role with no
+      // usable member gets a new member started with it.
+      const usable = receiver && !receiver.retired && receiver.state !== "failed";
+      if (usable) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
+      if (!delivered && !usable && spec) {
         const started = await dispatch(ctx!, run.leadAgentId, spec, msg, run.language).catch(() => null);
         if (started) {
           agentId = started.agentId;
+          startedTitle = started.title;
           delivered = true;
         }
       }
       if (delivered) {
+        deliveredAny = true;
         await store.mutate(runId, (current) => {
-          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec!.name, agentId, title: spec!.name, task: "" }, now());
-          return resolveHandoff(withMember, seq, agentId, now());
+          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec!.name, agentId, title: startedTitle ?? spec!.name, task: "" }, now());
+          const woken = updateMember(withMember, agentId, { state: "working", collected: false, dispatchedAt: now() }, now());
+          return resolveHandoff(woken, seq, agentId, now());
         });
         await store.log(runId, [{ component: "handoffs" as const, action: "handoff" as const, direction: "out" as const, from: "plugin" as const, to: [agentId], subject: `H${seq}`, note: "" }]);
       }
     }
-    await advance(runId, depth + 1);
+    // Nothing went in (the receiver is busy): its turn end or the sweep delivers it then.
+    if (deliveredAny) await advance(runId, depth + 1);
     return;
   }
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
@@ -925,6 +933,7 @@ async function finishIfCurrent(runId: string, seen: RunMember, endedAt: number, 
 
 /** A member's result when its agent stopped or its terminal was closed before it reported. */
 const GONE_NOTE = "(the member's agent stopped or its terminal was closed)";
+const PLANNER_GONE_NOTE = "Planner terminal closed before finishing.";
 
 /** How long ago `since` was, as `42 s` or `9.8 min`. */
 export function workedFor(since: string, at: number = Date.now()): string {
@@ -1108,6 +1117,22 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
   }
 }
 
+/** Marks planner jobs whose terminal is gone as failed: called by the worker's liveness loop, twice in a row. */
+export async function reapGonePlanners(store: Store, adapter: OrcaAdapter, missing: Set<string>): Promise<void> {
+  const seenRecently = (id: string) => Date.now() - (adapter.agents.get(id)?.at ?? 0) < 120_000;
+  for (const job of store.planners().filter((entry) => entry.status === "planning")) {
+    if (seenRecently(job.terminalId) || (await adapter.terminalAlive(job.terminalId).catch(() => true))) {
+      missing.delete(job.terminalId);
+      continue;
+    }
+    if (missing.has(job.terminalId)) {
+      await store.setPlanner({ ...job, status: "failed", errors: [PLANNER_GONE_NOTE], endedAt: now() });
+      missing.delete(job.terminalId);
+    } else missing.add(job.terminalId);
+  }
+  for (const id of missing) if (store.planner(id)?.status !== "planning") missing.delete(id);
+}
+
 /** A planner's turn ended: check the team file it wrote, and open it in the team editor. */
 async function finishPlanner(terminalId: string): Promise<void> {
   const job = store.planner(terminalId);
@@ -1138,9 +1163,15 @@ async function trySummarize(leadId: string): Promise<boolean> {
   if (!newest) return true;
   if (newest.mode === "swarm") {
     if (newest.handoffs.some((handoff) => handoff.kind === "summary")) return true;
-    const returned = newest.handoffs.filter((handoff) => handoff.kind === "return").at(-1);
-    if (!returned) return true;
-    const turn = await turnEnded(leadId, Date.parse(returned.at));
+    const returned = newest.handoffs.filter((handoff) => handoff.kind === "return");
+    if (!returned.length) return true;
+    // The lead sums up once the run is finished and it has collected the results with agent-team wait: before that,
+    // its last reply is the kickoff or a mid-run message, not the summary.
+    const owners = new Set(returned.map((handoff) => handoff.from));
+    const collected = newest.members.filter((member) => owners.has(member.agentId));
+    if (!runFinished(newest) || !collected.length || !collected.every((member) => member.collected)) return false;
+    const since = newest.leadCollectedAt ? Date.parse(newest.leadCollectedAt) : Date.parse(returned.at(-1)!.at);
+    const turn = await turnEnded(leadId, since);
     const summary = turn.ended === true ? turn.text : turn.ended === null && orca().isIdle(leadId) ? await lastMessage(leadId) : null;
     if (!summary) return false;
     await asActor("lead", () => store.mutate(newest.id, (current) => summarizeSwarm(current, summary, now())));
@@ -1237,7 +1268,7 @@ function leadTeamRun(leadId: string): Run | undefined {
 /** The plugin is about to act on its own (hand out a task, start a round), so a wait shouldn't stop yet. */
 function nextStepPending(run: Run): boolean {
   const step = nextStep(run);
-  return step.kind === "dispatch" || step.kind === "verdicts" || step.kind === "next-round";
+  return step.kind === "dispatch" || step.kind === "verdicts" || step.kind === "next-round" || step.kind === "deliver-handoff";
 }
 
 /** The caller's team run; a member that is idle in the run's view but calls a tool is in a turn, so it is marked working. */
@@ -2499,7 +2530,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         // The receiver takes over the task and its file claims, so the sender's turn end does not nudge it about work it handed off.
         const moved = taskId && receiver ? handOverTask(withHandoff, taskOf(withHandoff, taskId), agent.id, receiver, now()) : withHandoff;
         // Not delivered: it stays owed, and the plugin hands it over when the receiver is free.
-        return delivered ? markHandoffDelivered(moved, handoff.seq, now()) : moved;
+        if (!delivered || !receiver) return moved;
+        // A delivered handoff is a new turn for the receiver, so it is working again (not done) until it reports back.
+        const woken = updateMember(moved, receiver.agentId, { state: "working", collected: false, dispatchedAt: now() }, now());
+        return markHandoffDelivered(woken, handoff.seq, now());
       });
       await advance(run.id);
       return withMail(run.id, agent.id, ok(delivered

@@ -312,6 +312,13 @@ export class Store {
     });
   }
 
+  /** Forgets a planner job (dismissed from the panel). */
+  removePlanner(terminalId: string): Promise<void> {
+    return this.updateIndex((index) => {
+      delete index.planners[terminalId];
+    });
+  }
+
   setMember(member: MemberSession): Promise<void> {
     return this.updateIndex((index) => {
       index.members[member.terminalId] = member;
