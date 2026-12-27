@@ -16,12 +16,12 @@ export interface RunView {
   updatedAt: string;
   brief: { title: string; goal: string; acceptance: string[] } | null;
   members: { role: string; agentId: string; title: string; state: "working" | "done" | "attention" | "failed"; task: string; retired: boolean; agent: string | null; model: string | null }[];
-  tasks: { id: string; title: string; role: string | null; state: "todo" | "doing" | "done" | "dropped"; ownerTitle: string | null; waitingOn: string[]; plan: "pending" | "approved" | "rejected" | null; sentBack: boolean }[];
+  tasks: { id: string; title: string; role: string | null; state: "todo" | "doing" | "done" | "dropped"; owner: string | null; ownerTitle: string | null; waitingOn: string[]; plan: "pending" | "approved" | "rejected" | null; sentBack: boolean }[];
   posts: { seq: number; round: number; author: string; kind: string; text: string; to: string[]; at: string }[];
   postCount: number;
   claims: { role: string; path: string }[];
   events: RunEvent[];
-  batches: { round: number; title: string; packets: number; warnings: number; followUp: boolean; summarized: boolean }[];
+  batches: { round: number; title: string; packets: number; taskIds: string[]; warnings: number; followUp: boolean; summarized: boolean }[];
   /** Swarm runs: each handoff between agents (the goal, a pass between members, a result back, the lead's summary). */
   handoffs: { seq: number; at: string; from: string; to: string; taskId: string | null; kind: "goal" | "pass" | "return" | "summary"; context: string }[];
 }
