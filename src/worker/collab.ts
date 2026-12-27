@@ -21,7 +21,7 @@ import { isAbsolute, join } from "node:path";
 import { chatSessionId, isChatHandle, resolvePiModel, surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused, type LaunchNote, type OrcaAdapter } from "./adapter";
 import { asCaller, type Caller as ShellCaller } from "./caller";
-import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "./orchestra";
+import { detectOrchestration, Orchestra, resetOrchestrationSupport, type Dispatch } from "./orchestra";
 import { asActor, newLaunchId, type LeadSession, type SessionRole, type Store } from "./store";
 import { claudeTranscript, claudeTurn, isOrcaMail, lastReplyFromScreen, orcaConversation, ownerWords, typedAfter, userMessagesAfter } from "./transcripts";
 
@@ -353,16 +353,20 @@ export function launchNoteText(agent: string, note: Exclude<LaunchNote, null>, l
 }
 
 /**
- * Puts a newly started member under Orca's orchestration: the team run's one Orca Run, the member a supervised worker
- * of it. Called once the member is in the team run, so its first `agent-team` call finds its run even while Orca waits
- * for its turn to start. A member that has already finished by then has its dispatch settled at once. Returns a note
- * for the lead when Orca would not take the member (the plugin then dispatches it itself), else null.
+ * Puts a member under Orca's orchestration: the team run's one Orca Run, and for this turn one task and one dispatch
+ * to the member (no `--inject`: the task is already in the prompt the plugin launched the member with, or the handoff
+ * mail carries it). Called once the member is in the run, so its first `agent-team` call finds its run even while
+ * Orca waits for its turn to start. Returns the dispatch (null when Orca's orchestration is off or has no Run for the
+ * run), and a note for the lead when Orca would not take the member (the plugin then dispatches it itself).
+ *
+ * Delegation and swarm use it: a delegated task is one turn and one report, and so is a swarm handoff (the member
+ * hands it on or returns it), which is what an Orca dispatch is. A team member works many turns (claims, reviews,
+ * mentions), each of which would end without worker_done and have Orca escalate it to the lead, so team stays the
+ * plugin's own.
  */
-async function attachWorker(ctx: LeadContext, leadId: string, member: { agentId: string; title: string }, spec: MemberSpec, lang: PromptLanguage): Promise<string | null> {
+async function attachWorker(ctx: LeadContext, leadId: string, member: { agentId: string; title: string }, spec: MemberSpec | null, lang: PromptLanguage, task?: { title: string; spec: string }, settleIfFinished = true): Promise<{ dispatch: Dispatch | null; note: string | null }> {
   const teamRun = store.leadRun(leadId, true);
-  // A delegation task is one turn and one report, which is what an Orca dispatch is. A team member works many turns
-  // (claims, reviews, mentions), each of which would end without worker_done and have Orca escalate it to the lead.
-  if (!orchestra?.enabled() || !teamRun || teamRun.mode !== "delegation") return null;
+  if (!orchestra?.enabled() || !teamRun || (teamRun.mode !== "delegation" && teamRun.mode !== "swarm")) return { dispatch: null, note: null };
   // A reused member's earlier dispatch that never settled is closed before the new task gets its own.
   const earlier = store.member(member.agentId);
   if (earlier?.dispatchId) {
@@ -370,20 +374,35 @@ async function attachWorker(ctx: LeadContext, leadId: string, member: { agentId:
     await store.setMember({ ...earlier, dispatchId: undefined, orcaTaskId: undefined });
   }
   const orcaRun = teamRun.orcaRunId ?? (await orchestra.runFor(teamRun.id, leadId, `${teamRun.id} ${teamRun.title}`));
-  if (!orcaRun) return null;
+  if (!orcaRun) return { dispatch: null, note: null };
   if (teamRun.orcaRunId !== orcaRun) await store.mutate(teamRun.id, (current) => ({ ...current, orcaRunId: orcaRun }));
   // The spec is the role, not the task: Orca queues it as another turn, and the task is already in the launch prompt.
-  const dispatch = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: member.title, spec: specBrief(spec), workspacePath: ctx.lead.path });
-  if (!dispatch) return inLanguage(lang, `${spec.name}: Orca's orchestration did not take this member; the plugin dispatches it itself.`, `${spec.name}：Orca 编排没有接管这个成员，插件自己派发。`, `${spec.name}：Orca 編排沒有接管這個成員，外掛自己派發。`);
-  const live = memberOf(store.get(teamRun.id) ?? teamRun, member.agentId);
-  if (live && live.state !== "working" && live.state !== "attention") {
-    // It reported before Orca saw it start: nothing will settle the dispatch, so settle it now.
-    await orchestra.abandon(dispatch.dispatchId).catch(() => undefined);
-    return null;
+  const dispatch = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: task?.title ?? member.title, spec: task?.spec ?? (spec ? specBrief(spec) : ""), workspacePath: ctx.lead.path });
+  if (!dispatch) {
+    return { dispatch: null, note: spec ? inLanguage(lang, `${spec.name}: Orca's orchestration did not take this member; the plugin dispatches it itself.`, `${spec.name}：Orca 编排没有接管这个成员，插件自己派发。`, `${spec.name}：Orca 編排沒有接管這個成員，外掛自己派發。`) : null };
+  }
+  if (settleIfFinished) {
+    const live = memberOf(store.get(teamRun.id) ?? teamRun, member.agentId);
+    if (live && live.state !== "working" && live.state !== "attention") {
+      // It reported before Orca saw it start: nothing will settle the dispatch, so settle it now.
+      await orchestra.abandon(dispatch.dispatchId).catch(() => undefined);
+      return { dispatch: null, note: null };
+    }
   }
   const current = store.member(member.agentId);
   if (current) await store.setMember({ ...current, dispatchId: dispatch.dispatchId, orcaTaskId: dispatch.taskId, orcaRunId: orcaRun });
-  return null;
+  return { dispatch, note: null };
+}
+
+/** A swarm handoff's Orca task: the role's instructions, who passed the work on, and what they left. */
+function handoffBrief(spec: MemberSpec | null, fromTitle: string, context: string): string {
+  return [
+    spec?.instructions.trim() ?? "",
+    spec?.folders.length ? `Folders: ${spec.folders.join(", ")}` : "",
+    fromTitle ? `Handed off by ${fromTitle}.` : "",
+    context.trim(),
+    `Work through the agent-team command (${TEAM_BIN} report <json>) and report with worker_done.`,
+  ].filter(Boolean).join("\n\n").slice(0, 20_000);
 }
 
 /** A pi model as Orca passes it: a bare id one provider lists is completed to that provider; near matches name the choices. */
@@ -640,7 +659,7 @@ async function staff(runId: string): Promise<void> {
         if (!started.continued) await orca().closeTerminal(started.agentId);
         continue;
       }
-      if (!started.continued) await attachWorker(ctx, run.leadAgentId, started, spec, current.language);
+      if (!started.continued) await attachWorker(ctx, run.leadAgentId, started, spec, current.language).catch(() => undefined);
       staffFailures.delete(lock);
     } catch (error) {
       console.error(`[ensemble] run ${runId}: could not staff ${role}`, error);
@@ -1646,7 +1665,7 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
           if (started.note) lines.push(`  ${started.note}`);
           // Every delegated task is its own Orca dispatch, a reused member's too.
           const attached = await attachWorker(ctx, agent.id, started, spec, lang);
-          if (attached) lines.push(`  ${attached}`);
+          if (attached.note) lines.push(`  ${attached.note}`);
         } catch (error) {
           lines.push(`- ${spec.name}: ${tr("not started", "未启动", "未啟動")}: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -1801,8 +1820,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
             }
             lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员", "沿用已有成員") : tr("started", "已启动", "已啟動")}`);
             if (started.note) lines.push(`  ${started.note}`);
-            const attached = started.continued ? null : await attachWorker(ctx, leadId, started, spec, lang);
-            if (attached) lines.push(`  ${attached}`);
+            const attached = started.continued ? { note: null } : await attachWorker(ctx, leadId, started, spec, lang);
+            if (attached.note) lines.push(`  ${attached.note}`);
           } catch (error) {
             lines.push(`- ${spec.name}: ${tr("not started", "未启动", "未啟動")}: ${error instanceof Error ? error.message : String(error)}`);
             staffFailures.set(`${run.id}:${key(spec.name)}`, { role: spec.name, message: error instanceof Error ? error.message : String(error) });
@@ -1861,6 +1880,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       }
       lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员", "沿用已有成員") : tr("started", "已启动", "已啟動")}`);
       if (started.note) lines.push(`  ${started.note}`);
+      // The goal handoff is the swarm run's first Orca task and dispatch: the entry member's launch prompt carries the
+      // goal, so the plugin injects nothing. A reused member's earlier dispatch is closed and the goal gets its own.
+      const attached = await attachWorker(ctx, leadId, started, spec, lang, { title: full.title, spec: handoffBrief(spec, "", `${full.goal}${goalContext ? `\n\n${goalContext}` : ""}`) });
+      if (attached.note) lines.push(`  ${attached.note}`);
     } catch (error) {
       if (store.lead(leadId)?.endedAt) return fail(tr("This team session has ended.", "这个团队会话已结束。", "這個團隊工作階段已結束。"));
       lines.push(`- ${spec.name}: ${tr("not started", "未启动", "未啟動")}: ${error instanceof Error ? error.message : String(error)}`);
@@ -2469,6 +2492,13 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         } else {
           await store.mutate(run.id, (current) => amendReport(current, agent.id, result), { trace: false });
         }
+        // Orca's side of the same report: worker_done from this member's own shell settles its dispatch and shows the
+        // final result to the lead (a handoff, by contrast, wakes only the receiver and tells the lead nothing).
+        const session = store.member(agent.id);
+        if (orchestra?.holds(session) && session.orcaTaskId) {
+          const done = await orchestra.workerDone(agent.id, session.dispatchId, session.orcaTaskId, "succeeded", member.title, excerpt(result, 4000));
+          if (done) await store.setMember({ ...session, dispatchId: undefined, orcaTaskId: undefined });
+        }
         return withMail(run.id, agent.id, ok(tr("Your result was handed back to the lead. End your turn now.", "你的结果已交回协调器。请现在结束本轮。", "你的結果已交回協調者。請現在結束本輪。")));
       }
       if (member.state === "working" || member.state === "attention") {
@@ -2529,12 +2559,19 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       let delivered = false;
       let receiver: { agentId: string; role: string; title: string } | null = targetMember ? { agentId: targetMember.agentId, role: targetMember.role, title: targetMember.title } : null;
       if (targetMember) {
-        delivered = await sendWhenIdle(targetMember.agentId, handoffMsg).catch(() => false);
+        // With Orca's orchestration the handoff is one task and one dispatch in the run, and the sender hands it over
+        // with Orca's mail: Orca wakes the receiver and tells the lead nothing of it. A receiver that is busy gets it
+        // queued; one Orca won't take (or no sender shell to send from) falls back to the plugin's own delivery.
+        const attached = await attachWorker(ctx2, run.leadAgentId, targetMember, spec, run.language, { title: task?.title ?? `${member.title} → ${targetMember.title}`, spec: handoffBrief(spec, member.title, context) }, false).catch(() => ({ dispatch: null, note: null }));
+        if (attached.dispatch) delivered = await orchestra!.handoff(agent.id, attached.dispatch.dispatchId, "Ensemble", handoffMsg).catch(() => false);
+        if (!delivered) delivered = await sendWhenIdle(targetMember.agentId, handoffMsg).catch(() => false);
       } else if (spec) {
         const dispatched = await dispatch(ctx2, run.leadAgentId, spec, handoffMsg, run.language).catch(() => null);
         if (dispatched) {
           receiver = { agentId: dispatched.agentId, role: spec.name, title: dispatched.title };
           delivered = true;
+          // The receiver's launch prompt carries the handoff; Orca records it as the handoff's own task and dispatch.
+          await attachWorker(ctx2, run.leadAgentId, receiver, spec, run.language, { title: task?.title ?? `${member.title} → ${dispatched.title}`, spec: handoffBrief(spec, member.title, context) }, false).catch(() => ({ dispatch: null, note: null }));
         }
       }
       await store.mutate(run.id, (current) => {
@@ -2548,6 +2585,13 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         const woken = updateMember(moved, receiver.agentId, { state: "working", collected: false, dispatchedAt: now(), reminders: 0 }, now());
         return markHandoffDelivered(woken, handoff.seq, now());
       });
+      // The sender's turn is over: its dispatch is settled without worker_done (only a final result goes to the lead
+      // as worker_done), so Orca neither holds the sender open nor escalates it. A later handoff to it gets a new one.
+      const sender = store.member(agent.id);
+      if (orchestra?.holds(sender)) {
+        await orchestra.abandon(sender.dispatchId).catch(() => undefined);
+        await store.setMember({ ...sender, dispatchId: undefined, orcaTaskId: undefined });
+      }
       await advance(run.id);
       return withMail(run.id, agent.id, ok(delivered
         ? tr(`Handed off to ${to}. End your turn now.`, `已交给 ${to}。请现在结束你的回合。`, `已交給 ${to}。請現在結束你的回合。`)

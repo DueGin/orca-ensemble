@@ -8,7 +8,7 @@ import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { advance, handleShim, initCollaboration, onAgentStatus, reapGonePlanners, reconcile, reports, trySummarize } from "../src/worker/collab";
 import { createApi } from "../src/worker/api";
 import { LAUNCH_MARKER, onAgentLaunch, onAgentPrompt, OPENCODE_HOOK_BUDGET_MS, parseDirective, shellQuote, shellTokens, shellWords, takeHookLaunchNote, type HookDeps } from "../src/worker/hooks";
-import { detectOrchestration, resetOrchestrationSupport } from "../src/worker/orchestra";
+import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
 import { addHandoff, addTasks, claimTask, createRun, finishMember, MAX_REMINDERS, openHandoffs, undeliveredHandoffs, updateMember, upsertMember, type Run } from "../src/shared/collab";
@@ -1241,6 +1241,303 @@ describe("members that ride Orca's orchestration", () => {
     expect(reply.text).not.toContain("Stopped");
     expect(closed).toHaveBeenCalledWith(writer);
     expect(store.leadRun("lead1", false)!.status).toBe("closed");
+  });
+});
+
+describe("swarm members that ride Orca's orchestration", () => {
+  let on: OrchestratingOrca;
+  let caseNo = 0;
+  beforeEach(async () => {
+    on = new OrchestratingOrca();
+    resetOrchestrationSupport();
+    root = mkdtempSync(join(tmpdir(), "oat-"));
+    store = new Store(join(root, ".data"));
+    await store.load();
+    initCollaboration(on, store, async (session) => ({ team: session.team, source: "the test team" }), "/plugins/ensemble/bin/agent-team");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetOrchestrationSupport();
+  });
+
+  /** Orca makes one Run when asked, records every task, and dispatches each; ids are per test so `sent` marks never leak. */
+  const takeWorkers = () => {
+    const tag = `s${++caseNo}_`;
+    let tasks = 0;
+    let dispatches = 0;
+    on.responses.set("orchestration run-create", { runId: `run_${tag}orca` });
+    on.responses.set("orchestration task-create", () => ({ taskId: `task_${tag}${++tasks}` }));
+    on.responses.set("orchestration dispatch", () => ({ dispatch: { id: `ctx_${tag}${++dispatches}` } }));
+    return { runId: `run_${tag}orca`, task: (n: number) => `task_${tag}${n}`, dispatch: (n: number) => `ctx_${tag}${n}` };
+  };
+
+  /** Records the brief and starts a swarm run whose entry member is the writer. */
+  const startSwarmRun = async () => {
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", {
+      brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt exists"] },
+      tasks: [{ title: "Write notes", role: "writer" }],
+    });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const started = await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    expect(started.isError).toBe(false);
+    const run = store.leadRun("lead1", true)!;
+    return { run, entry: run.members[0]! };
+  };
+
+  /** An idle checker member already in the run, with no dispatch of its own yet. */
+  const idleChecker = async (run: Run, terminalId = "term_checker") => {
+    const at = new Date(Date.now() - 60_000).toISOString();
+    await store.setMember({ terminalId, leadTerminalId: "lead1", role: "checker", agent: "codex", surface: "terminal", title: "checker", createdAt: at });
+    await store.mutate(run.id, (current) => updateMember(upsertMember(current, { role: "checker", agentId: terminalId, title: "checker", task: "" }, at), terminalId, { state: "done" }, at));
+    on.agents.set(terminalId, { terminalId, title: null, agent: "codex", state: "done", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    return terminalId;
+  };
+
+  /** The lead is idle, so the plugin's notice to it goes in at once rather than after its retries. */
+  const idleLead = () => {
+    on.agents.set("lead1", { terminalId: "lead1", title: null, agent: "claude", state: "done", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+  };
+
+  it("puts a swarm run on one Orca Run and its goal handoff on one task and one dispatch", async () => {
+    const ids = takeWorkers();
+    expect(await detectOrchestration(on)).toBe(true);
+    const { run, entry } = await startSwarmRun();
+
+    expect(on.callsOf("orchestration run-create")).toEqual([["orchestration", "run-create", "--objective", `${run.id} Docs`, "--from", "lead1"]]);
+    expect(store.leadRun("lead1", false)!.orcaRunId).toBe(ids.runId);
+    expect(store.member(entry.agentId)).toMatchObject({ dispatchId: ids.dispatch(1), orcaTaskId: ids.task(1), orcaRunId: ids.runId });
+
+    const created = on.callsOf("orchestration task-create");
+    expect(created).toHaveLength(1);
+    expect(created[0]).toEqual(["orchestration", "task-create", "--spec", expect.any(String), "--task-title", "Docs", "--run", ids.runId, "--from", "lead1"]);
+    const spec = created[0]![created[0]!.indexOf("--spec") + 1]!;
+    expect(spec).toContain("Writes notes.");
+    expect(spec).toContain("Write the docs");
+    expect(on.callsOf("orchestration dispatch")).toEqual([["orchestration", "dispatch", "--task", ids.task(1), "--to", entry.agentId, "--run", ids.runId, "--from", "lead1"]]);
+    expect(on.callsOf("orchestration dispatch").flat()).not.toContain("--inject");
+  });
+
+  it("gives a handoff to a new role its own task and dispatch, and settles the sender's dispatch", async () => {
+    const ids = takeWorkers();
+    expect(await detectOrchestration(on)).toBe(true);
+    const { run, entry } = await startSwarmRun();
+
+    // The entry member hands the work to the checker: a new member is started with the handoff in its launch prompt.
+    const passed = await shim(entry.agentId, "handoff", { to: "checker", context: "notes/a.txt is written; please check it." });
+    expect(passed.isError).toBe(false);
+    const checker = store.get(run.id)!.members.find((member) => member.role === "checker")!;
+    expect(store.member(checker.agentId)).toMatchObject({ dispatchId: ids.dispatch(2), orcaTaskId: ids.task(2), orcaRunId: ids.runId });
+
+    // One task and one dispatch per handoff: the goal's, then the checker's.
+    const created = on.callsOf("orchestration task-create");
+    expect(created).toHaveLength(2);
+    expect(created[1]![created[1]!.indexOf("--task-title") + 1]).toBe(`${entry.title} → ${checker.title}`);
+    expect(created[1]![created[1]!.indexOf("--spec") + 1]).toContain("notes/a.txt is written; please check it.");
+    expect(on.callsOf("orchestration dispatch")).toEqual([
+      ["orchestration", "dispatch", "--task", ids.task(1), "--to", entry.agentId, "--run", ids.runId, "--from", "lead1"],
+      ["orchestration", "dispatch", "--task", ids.task(2), "--to", checker.agentId, "--run", ids.runId, "--from", "lead1"],
+    ]);
+
+    // The sender's turn is over: its dispatch is abandoned (no worker_done, so the lead is told nothing).
+    expect(on.callsOf("orchestration worker-abandon").map((args) => args[args.indexOf("--dispatch") + 1])).toEqual([ids.dispatch(1)]);
+    expect(store.member(entry.agentId)?.dispatchId).toBeUndefined();
+    expect(on.callsOf("orchestration send")).toEqual([]);
+    // The receiver got the handoff in its launch prompt: nothing typed into it, no Orca mail needed.
+    expect(on.sent.filter((sent) => sent.terminalId === checker.agentId)).toEqual([]);
+  });
+
+  it("hands work to an existing member through Orca's handoff mail from the sender's own shell", async () => {
+    const ids = takeWorkers();
+    expect(await detectOrchestration(on)).toBe(true);
+    const { run, entry } = await startSwarmRun();
+    const checker = await idleChecker(run);
+
+    const execs: string[][] = [];
+    const caller = { handle: entry.agentId, exec: async (args: string[]) => (execs.push(args), { messageId: "msg_h1" }) };
+    const reply = await handleShim({ command: "handoff", input: { to: "checker", context: "notes/a.txt is written; please check it." }, terminalId: entry.agentId, workspaceId: "w", userDataPath: null, cwd: root, protocol: 2 }, caller as never);
+    expect(reply.isError).toBe(false);
+
+    // One task and one dispatch for the receiver...
+    expect(store.member(checker)).toMatchObject({ dispatchId: ids.dispatch(2), orcaTaskId: ids.task(2), orcaRunId: ids.runId });
+    expect(on.callsOf("orchestration dispatch").at(-1)).toEqual(["orchestration", "dispatch", "--task", ids.task(2), "--to", checker, "--run", ids.runId, "--from", "lead1"]);
+    // ...and the sender hands it over with Orca's handoff mail, from its own shell, to the receiver's dispatch.
+    expect(execs).toEqual([["orchestration", "send", "--type", "handoff", "--to", `dispatch:${ids.dispatch(2)}`, "--subject", "Ensemble", "--body", expect.stringContaining("notes/a.txt is written; please check it.")]]);
+    // Nothing typed into the receiver: Orca wakes it.
+    expect(on.sent.filter((sent) => sent.terminalId === checker)).toEqual([]);
+
+    const after = store.get(run.id)!;
+    expect(after.members.find((member) => member.agentId === checker)).toMatchObject({ state: "working" });
+    const pass = after.handoffs.find((handoff) => handoff.kind === "pass")!;
+    expect(pass).toMatchObject({ from: entry.agentId, to: checker });
+    expect(pass.deliveredAt).toBeTruthy();
+    // The sender's dispatch is abandoned without worker_done: only a final result goes to the lead.
+    expect(on.callsOf("orchestration worker-abandon").map((args) => args[args.indexOf("--dispatch") + 1])).toEqual([ids.dispatch(1)]);
+    expect(on.callsOf("orchestration send").filter((args) => args.includes("worker_done"))).toEqual([]);
+  });
+
+  it("queues the handoff through Orca for a busy receiver instead of waiting for it to go idle", async () => {
+    const ids = takeWorkers();
+    expect(await detectOrchestration(on)).toBe(true);
+    const { run, entry } = await startSwarmRun();
+    const checker = await idleChecker(run);
+    // The checker is busy in a turn of its own.
+    on.agents.set(checker, { terminalId: checker, title: null, agent: "codex", state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    await store.mutate(run.id, (current) => updateMember(current, checker, { state: "working" }, new Date().toISOString()));
+    const execs: string[][] = [];
+    const caller = { handle: entry.agentId, exec: async (args: string[]) => (execs.push(args), {}) };
+    const reply = await handleShim({ command: "handoff", input: { to: "checker", context: "take over when you can" }, terminalId: entry.agentId, workspaceId: "w", userDataPath: null, cwd: root, protocol: 2 }, caller as never);
+    expect(reply.isError).toBe(false);
+    expect(execs).toEqual([["orchestration", "send", "--type", "handoff", "--to", `dispatch:${ids.dispatch(2)}`, "--subject", "Ensemble", "--body", expect.stringContaining("take over when you can")]]);
+    // Nothing typed into the busy receiver: Orca queues the mail and wakes it when its turn ends.
+    expect(on.sent.filter((sent) => sent.terminalId === checker)).toEqual([]);
+    const after = store.get(run.id)!;
+    expect(after.handoffs.find((handoff) => handoff.kind === "pass")!.deliveredAt).toBeTruthy();
+    expect(after.members.find((member) => member.agentId === checker)!.state).toBe("working");
+  });
+
+  it("abandons the receiver's earlier dispatch before giving it the handoff's new one", async () => {
+    const ids = takeWorkers();
+    expect(await detectOrchestration(on)).toBe(true);
+    const { run, entry } = await startSwarmRun();
+    const checker = await idleChecker(run);
+    // The checker's previous turn still holds an open dispatch in Orca (Orca refuses a second one on the same terminal).
+    await store.setMember({ ...store.member(checker)!, dispatchId: "ctx_old", orcaTaskId: "task_old" });
+    on.responses.set("orchestration dispatch", (args: string[]) => {
+      if (on.callsOf("orchestration worker-abandon").every((call) => !call.includes("ctx_old"))) throw new Error("Terminal already has an active dispatch (ctx_old)");
+      return { dispatch: { id: ids.dispatch(2) } };
+    });
+
+    const execs: string[][] = [];
+    const caller = { handle: entry.agentId, exec: async (args: string[]) => (execs.push(args), {}) };
+    const reply = await handleShim({ command: "handoff", input: { to: "checker", context: "carry on from here" }, terminalId: entry.agentId, workspaceId: "w", userDataPath: null, cwd: root, protocol: 2 }, caller as never);
+    expect(reply.isError).toBe(false);
+    expect(on.callsOf("orchestration worker-abandon").map((args) => args[args.indexOf("--dispatch") + 1])).toEqual(["ctx_old", ids.dispatch(1)]);
+    expect(store.member(checker)).toMatchObject({ dispatchId: ids.dispatch(2), orcaTaskId: ids.task(2) });
+  });
+
+  it("falls back to the plugin's own delivery when the member can't send Orca's handoff mail", async () => {
+    const ids = takeWorkers();
+    expect(await detectOrchestration(on)).toBe(true);
+    const { run, entry } = await startSwarmRun();
+    const checker = await idleChecker(run);
+
+    // No caller shell (an older shell shim): the handoff can't go out as Orca mail, so the plugin types it in.
+    const passed = await shim(entry.agentId, "handoff", { to: "checker", context: "notes/a.txt is written" });
+    expect(passed.isError).toBe(false);
+    expect(on.callsOf("orchestration send")).toEqual([]);
+    expect(on.sent.filter((sent) => sent.terminalId === checker).map((sent) => sent.text).join("")).toContain("notes/a.txt is written");
+    // The receiver still has its handoff's dispatch; the plugin's typed message is what tells its turn.
+    expect(store.member(checker)?.dispatchId).toBe(ids.dispatch(2));
+    expect(new Orchestra(on, () => null).governs(store.member(checker))).toBe(false);
+    expect(store.get(run.id)!.handoffs.find((handoff) => handoff.kind === "pass")!.deliveredAt).toBeTruthy();
+  });
+
+  it("sends a reporting swarm member's worker_done from its own shell, settling its dispatch for the lead", async () => {
+    const ids = takeWorkers();
+    expect(await detectOrchestration(on)).toBe(true);
+    const { run, entry } = await startSwarmRun();
+    idleLead();
+    expect(store.member(entry.agentId)).toMatchObject({ dispatchId: ids.dispatch(1), orcaTaskId: ids.task(1) });
+
+    const execs: string[][] = [];
+    const caller = { handle: entry.agentId, exec: async (args: string[]) => (execs.push(args), {}) };
+    const reply = await handleShim({ command: "report", input: { result: "Wrote notes/a.txt" }, terminalId: entry.agentId, workspaceId: "w", userDataPath: null, cwd: root, protocol: 2 }, caller as never);
+    expect(reply.isError).toBe(false);
+    expect(execs).toEqual([["orchestration", "send", "--type", "worker_done", "--task-id", ids.task(1), "--dispatch-id", ids.dispatch(1), "--outcome", "succeeded", "--subject", entry.title, "--body", "Wrote notes/a.txt"]]);
+    // Settled by Orca: nothing left for the plugin to abandon.
+    expect(store.member(entry.agentId)?.dispatchId).toBeUndefined();
+    const after = store.get(run.id)!;
+    expect(after.handoffs.filter((handoff) => handoff.kind === "return")).toHaveLength(1);
+    expect(after.members[0]!.state).toBe("done");
+  });
+
+  it("gives the second handoff to the same member a new dispatch, after its first one was settled by worker_done", async () => {
+    const ids = takeWorkers();
+    expect(await detectOrchestration(on)).toBe(true);
+    const { run, entry } = await startSwarmRun();
+    const checker = await idleChecker(run);
+    idleLead();
+    // The entry member passes the work to the checker, then the checker reports back (worker_done settles its dispatch).
+    let execs: string[][] = [];
+    let caller = { handle: entry.agentId, exec: async (args: string[]) => (execs.push(args), {}) };
+    await handleShim({ command: "handoff", input: { to: "checker", context: "first pass" }, terminalId: entry.agentId, workspaceId: "w", userDataPath: null, cwd: root, protocol: 2 }, caller as never);
+    execs = [];
+    caller = { handle: checker, exec: async (args: string[]) => (execs.push(args), {}) };
+    await handleShim({ command: "report", input: { result: "Checked: all green." }, terminalId: checker, workspaceId: "w", userDataPath: null, cwd: root, protocol: 2 }, caller as never);
+    expect(store.member(checker)?.dispatchId).toBeUndefined();
+    // The entry member hands the work to the checker again: its own task and dispatch, and a new handoff mail.
+    execs = [];
+    caller = { handle: entry.agentId, exec: async (args: string[]) => (execs.push(args), {}) };
+    const again = await handleShim({ command: "handoff", input: { to: "checker", context: "please also check the header" }, terminalId: entry.agentId, workspaceId: "w", userDataPath: null, cwd: root, protocol: 2 }, caller as never);
+    expect(again.isError).toBe(false);
+    expect(store.member(checker)).toMatchObject({ dispatchId: ids.dispatch(3), orcaTaskId: ids.task(3) });
+    expect(execs).toEqual([["orchestration", "send", "--type", "handoff", "--to", `dispatch:${ids.dispatch(3)}`, "--subject", "Ensemble", "--body", expect.stringContaining("please also check the header")]]);
+    expect(store.get(run.id)!.handoffs.filter((handoff) => handoff.kind === "pass")).toHaveLength(2);
+  });
+
+  it("falls back to the plugin's own handoff delivery when Orca won't create the Run", async () => {
+    expect(await detectOrchestration(on)).toBe(true);
+    on.responses.set("orchestration run-create", () => { throw new Error("run-create: refused"); });
+    const { run, entry } = await startSwarmRun();
+    expect(store.member(entry.agentId)?.dispatchId).toBeUndefined();
+    expect(store.get(run.id)!.orcaRunId ?? null).toBeNull();
+    const checker = await idleChecker(run);
+    const passed = await shim(entry.agentId, "handoff", { to: "checker", context: "notes/a.txt is written" });
+    expect(passed.isError).toBe(false);
+    expect(on.callsOf("orchestration task-create")).toEqual([]);
+    expect(on.callsOf("orchestration dispatch")).toEqual([]);
+    expect(on.sent.filter((sent) => sent.terminalId === checker).map((sent) => sent.text).join("")).toContain("notes/a.txt is written");
+    expect(store.get(run.id)!.handoffs.find((handoff) => handoff.kind === "pass")!.deliveredAt).toBeTruthy();
+  });
+
+  it("keeps the plugin's own dispatch for a swarm member Orca won't take, and says so", async () => {
+    on.responses.set("orchestration run-create", { runId: "run_orca_refused" });
+    on.responses.set("orchestration task-create", { taskId: "task_refused" });
+    on.responses.set("orchestration dispatch", () => { throw new Error("dispatch: terminal is not an agent"); });
+    expect(await detectOrchestration(on)).toBe(true);
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", { brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt exists"] }, tasks: [{ title: "Write notes", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const started = await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    expect(started.isError).toBe(false);
+    expect(started.text).toContain("writer: Orca's orchestration did not take this member; the plugin dispatches it itself.");
+    const entry = store.leadRun("lead1", true)!.members[0]!;
+    expect(store.member(entry.agentId)?.dispatchId).toBeUndefined();
+    expect(entry.state).toBe("working");
+    // The swarm still hands off and reports as the plugin's own.
+    const passed = await shim(entry.agentId, "handoff", { to: "checker", context: "notes are written" });
+    expect(passed.isError).toBe(false);
+    expect(store.leadRun("lead1", true)!.handoffs.map((handoff) => handoff.kind)).toEqual(["goal", "pass"]);
+  });
+
+  it("runs a swarm end to end when Orca has no orchestration: only the support probe asks the CLI", async () => {
+    const older = new PlainOrca();
+    const calls: string[][] = [];
+    const answer = older.runCli.bind(older);
+    older.runCli = (async (args: string[]) => (calls.push(args), answer(args))) as never;
+    initCollaboration(older, store, async (session) => ({ team: session.team, source: "the test team" }), "/plugins/ensemble/bin/agent-team");
+    expect(await detectOrchestration(older)).toBe(false);
+    await store.setLead(lead("swarm"));
+    await shim("lead1", "brief", { brief: { title: "Docs", goal: "Write the docs", requirements: ["notes"], acceptance: ["a.txt exists"] }, tasks: [{ title: "Write notes", role: "writer" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    const started = await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" });
+    expect(started.isError).toBe(false);
+    const run = store.leadRun("lead1", true)!;
+    const entry = run.members[0]!;
+    expect(store.member(entry.agentId)?.dispatchId).toBeUndefined();
+    expect(store.leadRun("lead1", true)!.orcaRunId ?? null).toBeNull();
+    older.idle("lead1");
+    expect((await shim(entry.agentId, "handoff", { to: "checker", context: "notes are written" })).isError).toBe(false);
+    const checker = store.leadRun("lead1", true)!.members.find((member) => member.role === "checker")!;
+    older.idle(checker.agentId);
+    expect((await shim(checker.agentId, "report", { result: "Checked: all green." })).isError).toBe(false);
+    older.idle(entry.agentId);
+    expect((await shim(entry.agentId, "report", { result: "Wrote notes/a.txt" })).isError).toBe(false);
+    expect(older.launched).toHaveLength(2);
+    expect(store.get(run.id)!.handoffs.map((handoff) => handoff.kind)).toEqual(["goal", "pass", "return", "return"]);
+    expect(calls.filter((args) => args[0] === "orchestration" && !args.includes("--help"))).toEqual([]);
   });
 });
 
