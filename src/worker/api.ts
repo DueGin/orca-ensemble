@@ -50,12 +50,12 @@ export function runView(run: Run, memberOf: (agentId: string) => { agent: string
       const record = memberOf(member.agentId);
       return { role: member.role, agentId: member.agentId, title: member.title, state: member.state, task: excerpt(member.task, 280), retired: member.retired, agent: record?.agent ?? null, model: record?.model ?? null };
     }),
-    tasks: run.tasks.map((task) => ({ id: task.id, title: excerpt(task.title, 160), role: task.role, state: task.state, ownerTitle: task.ownerTitle, waitingOn: task.state === "todo" ? task.deps.filter((dep) => taskOf(run, dep)?.state !== "done") : [], plan: task.plan?.status ?? null, sentBack: task.feedback !== "" && task.state !== "done" })),
+    tasks: run.tasks.map((task) => ({ id: task.id, title: excerpt(task.title, 160), role: task.role, state: task.state, owner: task.owner, ownerTitle: task.ownerTitle, waitingOn: task.state === "todo" ? task.deps.filter((dep) => taskOf(run, dep)?.state !== "done") : [], plan: task.plan?.status ?? null, sentBack: task.feedback !== "" && task.state !== "done" })),
     posts: run.posts.slice(-40).map((post) => ({ seq: post.seq, round: post.round, author: post.author, kind: post.kind, text: excerpt(post.text, 600), to: post.to, at: post.at })),
     postCount: run.posts.length,
     claims: run.claims.map((claim) => ({ role: claim.role, path: claim.path || "." })),
     events: run.events.slice(-60),
-    batches: run.batches.map((batch) => ({ round: batch.round, title: excerpt(batch.title, 120), packets: batch.taskIds.length, warnings: batch.warnings.length, followUp: batch.followUp, summarized: batch.summaryAt !== null })),
+    batches: run.batches.map((batch) => ({ round: batch.round, title: excerpt(batch.title, 120), packets: batch.taskIds.length, taskIds: batch.taskIds, warnings: batch.warnings.length, followUp: batch.followUp, summarized: batch.summaryAt !== null })),
     handoffs: run.handoffs.map((handoff) => ({ seq: handoff.seq, at: handoff.at, from: handoff.from, to: handoff.to, taskId: handoff.taskId, kind: handoff.kind, context: excerpt(handoff.context, 300) })),
   };
 }

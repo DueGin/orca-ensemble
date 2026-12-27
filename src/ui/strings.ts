@@ -286,6 +286,27 @@ export const STRINGS = {
    "history": "History",
    "allTitle": "All data flow",
    "filterAll": "All",
+   "view": {
+    "label": "Diagram view",
+    "flow": "Data flow",
+    "sequence": "Sequence",
+    "tree": "Tree"
+   },
+   "sequence": {
+    "title": "Sequence diagram",
+    "hint": "Every flow from top to bottom in time order: who wrote into which part and what it handed to whom. Tap a name to focus its agent or open its part.",
+    "what": "Event",
+    "none": "No events yet."
+   },
+   "tree": {
+    "title": "Tree diagram",
+    "hint": "How the run branches: the orchestrator, its members, and the work each one holds. Tap a node to open it.",
+    "goal": "Goal → {{to}}",
+    "pass": "{{from}} → {{to}}",
+    "return": "{{from}} → {{to}}",
+    "summary": "Summary",
+    "none": "No members or work yet."
+   },
    "component": {
     "brief": "Brief",
     "tasks": "Task board",
@@ -927,6 +948,27 @@ export const STRINGS = {
    "history": "历史",
    "allTitle": "全部数据流",
    "filterAll": "全部",
+   "view": {
+    "label": "图示视图",
+    "flow": "数据流",
+    "sequence": "时序图",
+    "tree": "树状图"
+   },
+   "sequence": {
+    "title": "时序图",
+    "hint": "按时间从上到下排列每一次数据流动：谁写入了哪个组件，组件又把内容交给了谁。点击名字可定位智能体或打开组件。",
+    "what": "事件",
+    "none": "还没有事件。"
+   },
+   "tree": {
+    "title": "树状图",
+    "hint": "运行的层级结构：协调器、成员，以及各自负责的工作。点击节点可打开对应内容。",
+    "goal": "目标 → {{to}}",
+    "pass": "{{from}} → {{to}}",
+    "return": "{{from}} → {{to}}",
+    "summary": "汇总",
+    "none": "还没有成员或任务。"
+   },
    "component": {
     "brief": "需求简报",
     "tasks": "共享任务板",
@@ -1569,6 +1611,27 @@ export const STRINGS = {
    "history": "歷史",
    "allTitle": "全部資料流",
    "filterAll": "全部",
+   "view": {
+    "label": "圖示檢視",
+    "flow": "資料流",
+    "sequence": "時序圖",
+    "tree": "樹狀圖"
+   },
+   "sequence": {
+    "title": "時序圖",
+    "hint": "依時間由上到下排列每一次資料流動：誰寫入了哪個元件，元件又把內容交給了誰。點擊名稱可定位代理或開啟元件。",
+    "what": "事件",
+    "none": "還沒有事件。"
+   },
+   "tree": {
+    "title": "樹狀圖",
+    "hint": "執行的層級結構：協調者、成員，以及各自負責的工作。點擊節點可開啟對應內容。",
+    "goal": "目標 → {{to}}",
+    "pass": "{{from}} → {{to}}",
+    "return": "{{from}} → {{to}}",
+    "summary": "彙整",
+    "none": "還沒有成員或任務。"
+   },
    "component": {
     "brief": "需求簡報",
     "tasks": "共享任務看板",

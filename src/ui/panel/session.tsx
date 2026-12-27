@@ -152,6 +152,7 @@ function Members({ lead }: { lead: LeadView }) {
 function RunSection({ lead }: { lead: LeadView }) {
   const [page, setPage] = useState<ComponentPage | null>(null);
   const run = lead.run;
+  const live = useMemo(() => Object.fromEntries(lead.members.map((member) => [member.terminalId, member.state])), [lead.members]);
   useEffect(() => setPage(null), [run?.id]);
   if (!run) return lead.pendingBrief ? null : <span className="small muted">{t("session.noRun")}</span>;
   if (page) {
@@ -159,7 +160,7 @@ function RunSection({ lead }: { lead: LeadView }) {
   }
   return (
     <div className="stack" style={{ "--gap": "8px" } as CSSProperties}>
-      <RunOverview run={run} pending={lead.pendingBrief} onOpen={setPage} onFocusAgent={(terminalId) => void call("focus", { terminalId })} />
+      <RunOverview run={run} pending={lead.pendingBrief} leadId={lead.terminalId} live={live} onOpen={setPage} onFocusAgent={(terminalId) => void call("focus", { terminalId })} />
       <div className="row between">
         <Button icon="external" size="sm" onClick={() => void call("openReport", { runId: run.id })}>{t("app.openReport")}</Button>
         {lead.runCount > 1 ? <span className="tiny muted">{t("app.runs", { count: lead.runCount })}</span> : null}
