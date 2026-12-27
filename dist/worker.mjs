@@ -1158,7 +1158,7 @@ function confirmsBrief(conversation, after, quote) {
   });
 }
 
-// node_modules/zod/v4/core/util.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/util.js
 var util_exports = {};
 __export(util_exports, {
   BIGINT_FORMAT_RANGES: () => BIGINT_FORMAT_RANGES,
@@ -2014,7 +2014,7 @@ function constantCatch(value) {
   return fn;
 }
 
-// node_modules/zod/v4/core/core.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/core.js
 var _a;
 var _zodDesc = { value: void 0, enumerable: false };
 var _E = "captureStackTrace" in Error ? Error : null;
@@ -2132,7 +2132,7 @@ function config(newConfig) {
   return globalConfig;
 }
 
-// node_modules/zod/v4/core/errors.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/errors.js
 function _getMessage() {
   const internals = this._zod;
   internals.message ?? (internals.message = JSON.stringify(internals.def, jsonStringifyReplacer, 2));
@@ -2247,7 +2247,7 @@ function formatError(error2, mapper = (issue2) => issue2.message) {
   return fieldErrors;
 }
 
-// node_modules/zod/v4/core/parse.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/parse.js
 function finalizeParams(callee, params) {
   return { callee: params?.callee ?? callee, Err: params?.Err };
 }
@@ -2395,7 +2395,7 @@ var _safeDecodeAsync = (_Err) => async (schema, value, _ctx) => {
   return _safeParseAsync(_Err)(schema, value, _ctx);
 };
 
-// node_modules/zod/v4/core/regexes.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/regexes.js
 var cuid = /^[cC][0-9a-z]{6,}$/;
 var cuid2 = /^[0-9a-z]+$/;
 var ulid = /^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$/;
@@ -2453,7 +2453,7 @@ var boolean = /^(?:true|false)$/i;
 var lowercase = /^[^A-Z]*$/;
 var uppercase = /^[^a-z]*$/;
 
-// node_modules/zod/v4/core/checks.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/checks.js
 var $ZodCheck = /* @__PURE__ */ $constructor("$ZodCheck", (inst, def) => {
   var _a3;
   inst._zod ?? (inst._zod = {});
@@ -2773,7 +2773,7 @@ var $ZodCheckOverwrite = /* @__PURE__ */ $constructor("$ZodCheckOverwrite", (ins
   };
 });
 
-// node_modules/zod/v4/core/doc.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/doc.js
 var Doc = class {
   constructor(args = [], closed = {}) {
     this.content = [];
@@ -2814,14 +2814,14 @@ ${content.join("\n")}
   }
 };
 
-// node_modules/zod/v4/core/versions.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/versions.js
 var version = {
   major: 4,
   minor: 6,
   patch: 7
 };
 
-// node_modules/zod/v4/core/schemas.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/schemas.js
 var $ZodType = /* @__PURE__ */ $constructor("$ZodType", (inst, def) => {
   var _a3;
   inst ?? (inst = {});
@@ -4233,7 +4233,7 @@ function handleRefineResult(result, payload, input, inst) {
   }
 }
 
-// node_modules/zod/v4/core/memoizer.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/memoizer.js
 var $ZodCyclicError = class extends Error {
   constructor() {
     super(`Cannot parse a reference cycle that closes through a transform`);
@@ -4507,7 +4507,7 @@ function isBackEdge(ctx, value) {
   return backEdges !== void 0 && isRef(value) && backEdges.has(value);
 }
 
-// node_modules/zod/v4/locales/en.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/locales/en.js
 var error = () => {
   const Sizable = {
     string: { unit: "characters", verb: "to have" },
@@ -4632,7 +4632,7 @@ function en_default() {
   };
 }
 
-// node_modules/zod/v4/core/registries.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/registries.js
 var _a2;
 var $ZodRegistry = class {
   constructor() {
@@ -4680,7 +4680,7 @@ function registry() {
 (_a2 = globalThis).__zod_globalRegistry ?? (_a2.__zod_globalRegistry = registry());
 var globalRegistry = globalThis.__zod_globalRegistry;
 
-// node_modules/zod/v4/core/api.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/api.js
 function snapshotChecks(def) {
   if (def.checks)
     def.checks = [...def.checks];
@@ -5188,7 +5188,7 @@ function _check(fn, params) {
   return ch;
 }
 
-// node_modules/zod/v4/core/to-json-schema.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/to-json-schema.js
 function assignProps(target, ...sources) {
   for (const source of sources) {
     for (const key2 of Reflect.ownKeys(source)) {
@@ -5718,7 +5718,7 @@ var createStandardJSONSchemaMethod = (schema, io, processors = {}) => (params) =
   return finalize(ctx, schema);
 };
 
-// node_modules/zod/v4/core/json-schema-processors.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/core/json-schema-processors.js
 var narrowMin = (agg, key2, value) => {
   if (agg[key2] === void 0 || value > agg[key2])
     agg[key2] = value;
@@ -6466,7 +6466,7 @@ function toJSONSchema(input, params) {
   return finalize(ctx, input);
 }
 
-// node_modules/zod/v4/classic/errors.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/errors.js
 var _installedErrorProtos = /* @__PURE__ */ new WeakSet([Object.prototype, Error.prototype]);
 function _lazyMethod(proto, key2, make) {
   Object.defineProperty(proto, key2, {
@@ -6511,7 +6511,7 @@ var ZodRealError = /* @__PURE__ */ $constructor("ZodError", initializer2, void 0
   Parent: Error
 });
 
-// node_modules/zod/v4/classic/parse.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/parse.js
 var parse = /* @__PURE__ */ _parse(ZodRealError);
 var parseAsync = /* @__PURE__ */ _parseAsync(ZodRealError);
 var safeParse = /* @__PURE__ */ _safeParse(ZodRealError);
@@ -6525,7 +6525,7 @@ var safeDecode = /* @__PURE__ */ _safeDecode(ZodRealError);
 var safeEncodeAsync = /* @__PURE__ */ _safeEncodeAsync(ZodRealError);
 var safeDecodeAsync = /* @__PURE__ */ _safeDecodeAsync(ZodRealError);
 
-// node_modules/zod/v4/classic/schemas.js
+// ../../../../../../private/tmp/ens-deps/node_modules/zod/v4/classic/schemas.js
 function _ensureDefaultLocale() {
   if (!globalConfig.localeError)
     config(en_default());
@@ -10418,6 +10418,23 @@ var Orchestra = class {
     }
   }
   /**
+   * A member's own handoff: sent from the member's shell (only there does Orca take a worker's mail), when its
+   * `agent-team handoff` call is being handled. Orca queues it for the receiver's dispatch and wakes the receiver's
+   * agent; the lead hears nothing of it (only a result's `worker_done` reaches the lead). False when the member isn't
+   * the caller, or Orca refused it.
+   */
+  async handoff(member, dispatchId, subject, body) {
+    if (!this.enabled()) return false;
+    const caller = callerIs(member);
+    if (!caller) return false;
+    try {
+      await caller.exec(["orchestration", "send", "--type", "handoff", "--to", `dispatch:${dispatchId}`, "--subject", subject.slice(0, 200), "--body", body], 6e4);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  /**
    * The member's own `worker_done`: sent from the member's shell (only there does Orca take it from the dispatched
    * agent), when its `agent-team report` call is being handled. Orca settles the dispatch and shows the result in the
    * lead's chat as an update from the worker. False when the member isn't the caller, or Orca refused it.
@@ -11113,27 +11130,40 @@ function launchNoteText(agent, note, lang) {
   if (agent === "opencode2") return inLanguage(lang, `${agent}: its model could not be set at launch, so it may run OpenCode's built-in default model. If its turn fails with "Model unavailable", close its terminal and hand the work out again.`, `${agent}：启动时没能给它设置模型，它可能在用 OpenCode 内置的默认模型。如果它的回合以「Model unavailable」失败，请关掉它的终端，再重新派发这项工作。`, `${agent}：啟動時沒能給它設定模型，它可能在用 OpenCode 內建的預設模型。如果它的回合以「Model unavailable」失敗，請關掉它的終端，再重新派發這項工作。`);
   return inLanguage(lang, `${agent}: this agent doesn't take a model at launch; it runs its configured model.`, `${agent}：这个智能体不在启动时接收模型，改用它自己配置的模型。`, `${agent}：這個代理不在啟動時接收模型，改用它自己設定的模型。`);
 }
-async function attachWorker(ctx, leadId, member, spec, lang) {
+async function attachWorker(ctx, leadId, member, spec, lang, task, settleIfFinished = true) {
   const teamRun = store.leadRun(leadId, true);
-  if (!orchestra?.enabled() || !teamRun || teamRun.mode !== "delegation") return null;
+  if (!orchestra?.enabled() || !teamRun || teamRun.mode !== "delegation" && teamRun.mode !== "swarm") return { dispatch: null, note: null };
   const earlier = store.member(member.agentId);
   if (earlier?.dispatchId) {
     await orchestra.abandon(earlier.dispatchId).catch(() => void 0);
     await store.setMember({ ...earlier, dispatchId: void 0, orcaTaskId: void 0 });
   }
   const orcaRun = teamRun.orcaRunId ?? await orchestra.runFor(teamRun.id, leadId, `${teamRun.id} ${teamRun.title}`);
-  if (!orcaRun) return null;
+  if (!orcaRun) return { dispatch: null, note: null };
   if (teamRun.orcaRunId !== orcaRun) await store.mutate(teamRun.id, (current2) => ({ ...current2, orcaRunId: orcaRun }));
-  const dispatch2 = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: member.title, spec: specBrief(spec), workspacePath: ctx.lead.path });
-  if (!dispatch2) return inLanguage(lang, `${spec.name}: Orca's orchestration did not take this member; the plugin dispatches it itself.`, `${spec.name}：Orca 编排没有接管这个成员，插件自己派发。`, `${spec.name}：Orca 編排沒有接管這個成員，外掛自己派發。`);
-  const live = memberOf(store.get(teamRun.id) ?? teamRun, member.agentId);
-  if (live && live.state !== "working" && live.state !== "attention") {
-    await orchestra.abandon(dispatch2.dispatchId).catch(() => void 0);
-    return null;
+  const dispatch2 = await orchestra.startWorker({ runId: orcaRun, leadId, handle: member.agentId, title: task?.title ?? member.title, spec: task?.spec ?? (spec ? specBrief(spec) : ""), workspacePath: ctx.lead.path });
+  if (!dispatch2) {
+    return { dispatch: null, note: spec ? inLanguage(lang, `${spec.name}: Orca's orchestration did not take this member; the plugin dispatches it itself.`, `${spec.name}：Orca 编排没有接管这个成员，插件自己派发。`, `${spec.name}：Orca 編排沒有接管這個成員，外掛自己派發。`) : null };
+  }
+  if (settleIfFinished) {
+    const live = memberOf(store.get(teamRun.id) ?? teamRun, member.agentId);
+    if (live && live.state !== "working" && live.state !== "attention") {
+      await orchestra.abandon(dispatch2.dispatchId).catch(() => void 0);
+      return { dispatch: null, note: null };
+    }
   }
   const current = store.member(member.agentId);
   if (current) await store.setMember({ ...current, dispatchId: dispatch2.dispatchId, orcaTaskId: dispatch2.taskId, orcaRunId: orcaRun });
-  return null;
+  return { dispatch: dispatch2, note: null };
+}
+function handoffBrief(spec, fromTitle, context) {
+  return [
+    spec?.instructions.trim() ?? "",
+    spec?.folders.length ? `Folders: ${spec.folders.join(", ")}` : "",
+    fromTitle ? `Handed off by ${fromTitle}.` : "",
+    context.trim(),
+    `Work through the agent-team command (${TEAM_BIN} report <json>) and report with worker_done.`
+  ].filter(Boolean).join("\n\n").slice(0, 2e4);
 }
 async function resolveModel(model) {
   const choice = resolvePiModel(model, await orca().piModels());
@@ -11336,7 +11366,7 @@ async function staff(runId) {
         if (!started.continued) await orca().closeTerminal(started.agentId);
         continue;
       }
-      if (!started.continued) await attachWorker(ctx, run.leadAgentId, started, spec, current.language);
+      if (!started.continued) await attachWorker(ctx, run.leadAgentId, started, spec, current.language).catch(() => void 0);
       staffFailures.delete(lock);
     } catch (error2) {
       console.error(`[ensemble] run ${runId}: could not staff ${role}`, error2);
@@ -12173,7 +12203,7 @@ ${task}` : task), lang);
           lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员", "沿用已有成員") : tr("started", "已启动", "已啟動")}`);
           if (started.note) lines.push(`  ${started.note}`);
           const attached = await attachWorker(ctx, agent.id, started, spec, lang);
-          if (attached) lines.push(`  ${attached}`);
+          if (attached.note) lines.push(`  ${attached.note}`);
         } catch (error2) {
           lines.push(`- ${spec.name}: ${tr("not started", "未启动", "未啟動")}: ${error2 instanceof Error ? error2.message : String(error2)}`);
         }
@@ -12308,8 +12338,8 @@ ${check.errors.map((error2) => `- ${error2}`).join("\n")}`);
           }
           lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员", "沿用已有成員") : tr("started", "已启动", "已啟動")}`);
           if (started.note) lines.push(`  ${started.note}`);
-          const attached = started.continued ? null : await attachWorker(ctx, leadId, started, spec, lang);
-          if (attached) lines.push(`  ${attached}`);
+          const attached = started.continued ? { note: null } : await attachWorker(ctx, leadId, started, spec, lang);
+          if (attached.note) lines.push(`  ${attached.note}`);
         } catch (error2) {
           lines.push(`- ${spec.name}: ${tr("not started", "未启动", "未啟動")}: ${error2 instanceof Error ? error2.message : String(error2)}`);
           staffFailures.set(`${run.id}:${key(spec.name)}`, { role: spec.name, message: error2 instanceof Error ? error2.message : String(error2) });
@@ -12364,6 +12394,10 @@ ${goalContext}` : ""}`, 2e3) }, now());
       }
       lines.push(`- ${memberLine(started.title, spec)}: ${started.continued ? tr("continued", "沿用已有成员", "沿用已有成員") : tr("started", "已启动", "已啟動")}`);
       if (started.note) lines.push(`  ${started.note}`);
+      const attached = await attachWorker(ctx, leadId, started, spec, lang, { title: full.title, spec: handoffBrief(spec, "", `${full.goal}${goalContext ? `
+
+${goalContext}` : ""}`) });
+      if (attached.note) lines.push(`  ${attached.note}`);
     } catch (error2) {
       if (store.lead(leadId)?.endedAt) return fail(tr("This team session has ended.", "这个团队会话已结束。", "這個團隊工作階段已結束。"));
       lines.push(`- ${spec.name}: ${tr("not started", "未启动", "未啟動")}: ${error2 instanceof Error ? error2.message : String(error2)}`);
@@ -12959,6 +12993,11 @@ ${tr("Claimed paths", "已认领的路径", "已認領的路徑")}: ${run.claims
         } else {
           await store.mutate(run.id, (current) => amendReport(current, agent.id, result), { trace: false });
         }
+        const session2 = store.member(agent.id);
+        if (orchestra?.holds(session2) && session2.orcaTaskId) {
+          const done = await orchestra.workerDone(agent.id, session2.dispatchId, session2.orcaTaskId, "succeeded", member.title, excerpt(result, 4e3));
+          if (done) await store.setMember({ ...session2, dispatchId: void 0, orcaTaskId: void 0 });
+        }
         return withMail(run.id, agent.id, ok(tr("Your result was handed back to the lead. End your turn now.", "你的结果已交回协调器。请现在结束本轮。", "你的結果已交回協調者。請現在結束本輪。")));
       }
       if (member.state === "working" || member.state === "attention") {
@@ -13010,12 +13049,15 @@ ${tr("Claimed paths", "已认领的路径", "已認領的路徑")}: ${run.claims
       let delivered = false;
       let receiver = targetMember ? { agentId: targetMember.agentId, role: targetMember.role, title: targetMember.title } : null;
       if (targetMember) {
-        delivered = await sendWhenIdle(targetMember.agentId, handoffMsg).catch(() => false);
+        const attached = await attachWorker(ctx2, run.leadAgentId, targetMember, spec, run.language, { title: task?.title ?? `${member.title} → ${targetMember.title}`, spec: handoffBrief(spec, member.title, context) }, false).catch(() => ({ dispatch: null, note: null }));
+        if (attached.dispatch) delivered = await orchestra.handoff(agent.id, attached.dispatch.dispatchId, "Ensemble", handoffMsg).catch(() => false);
+        if (!delivered) delivered = await sendWhenIdle(targetMember.agentId, handoffMsg).catch(() => false);
       } else if (spec) {
         const dispatched = await dispatch(ctx2, run.leadAgentId, spec, handoffMsg, run.language).catch(() => null);
         if (dispatched) {
           receiver = { agentId: dispatched.agentId, role: spec.name, title: dispatched.title };
           delivered = true;
+          await attachWorker(ctx2, run.leadAgentId, receiver, spec, run.language, { title: task?.title ?? `${member.title} → ${dispatched.title}`, spec: handoffBrief(spec, member.title, context) }, false).catch(() => ({ dispatch: null, note: null }));
         }
       }
       await store.mutate(run.id, (current) => {
@@ -13026,6 +13068,11 @@ ${tr("Claimed paths", "已认领的路径", "已認領的路徑")}: ${run.claims
         const woken = updateMember(moved, receiver.agentId, { state: "working", collected: false, dispatchedAt: now(), reminders: 0 }, now());
         return markHandoffDelivered(woken, handoff2.seq, now());
       });
+      const sender = store.member(agent.id);
+      if (orchestra?.holds(sender)) {
+        await orchestra.abandon(sender.dispatchId).catch(() => void 0);
+        await store.setMember({ ...sender, dispatchId: void 0, orcaTaskId: void 0 });
+      }
       await advance(run.id);
       return withMail(run.id, agent.id, ok(delivered ? tr(`Handed off to ${to}. End your turn now.`, `已交给 ${to}。请现在结束你的回合。`, `已交給 ${to}。請現在結束你的回合。`) : tr(`Handoff recorded for ${to}; the plugin will deliver it once they are free. End your turn now.`, `已记录给 ${to} 的交接；插件会在对方空闲时送达。请现在结束你的回合。`, `已記錄給 ${to} 的交接；外掛會在對方閒置時送達。請現在結束你的回合。`)));
     }
