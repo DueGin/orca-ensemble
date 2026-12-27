@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "ensemble",
   "name": "Ensemble",
-  "version": "0.5.33",
+  "version": "0.5.37",
   "description": "Run a request with a team of agents: a lead that does intake, a shared task board, plan approval, messages and file claims (team mode); splits the work across isolated members (delegation mode); or hands work between members peer-to-peer until they report back (swarm mode). Each role runs on its own agent CLI and model. Live data-flow dashboard, visual team editor, presets, and @team in any new agent.",
   "author": {
     "name": "DueGin"
@@ -141,6 +141,22 @@
         "type": "string",
         "default": "",
         "placeholder": "web"
+      },
+      {
+        "key": "plannerAgent",
+        "title": "Planner agent",
+        "description": "The agent CLI that \"Plan a team with AI\" runs. Leave empty for claude.",
+        "type": "string",
+        "default": "",
+        "placeholder": "claude"
+      },
+      {
+        "key": "plannerModel",
+        "title": "Planner model",
+        "description": "The model \"Plan a team with AI\" asks the planner agent for. Leave empty for the agent's own default.",
+        "type": "string",
+        "default": "",
+        "placeholder": "sonnet"
       }
     ]
   },

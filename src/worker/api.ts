@@ -382,7 +382,7 @@ export function createApi(deps: ApiDeps) {
   async function setMode(input: { terminalId: string; mode: TeamMode }): Promise<{ ok: boolean; error?: string; notified?: boolean }> {
     const lead = store.lead(input.terminalId);
     if (!lead) return { ok: false, error: "That session is gone." };
-    if (lead.locked) return { ok: false, error: inLanguage(lead.language, `This session is locked to ${lead.locked} mode.`, `本会话已锁定为${lead.locked === "team" ? "团队" : "委派"}模式。`, `本工作階段已鎖定為${lead.locked === "team" ? "團隊" : "委派"}模式。`) };
+    if (lead.locked) return { ok: false, error: inLanguage(lead.language, `This session is locked to ${lead.locked} mode.`, `本会话已锁定为${lead.locked === "team" ? "团队" : lead.locked === "swarm" ? "蜂群" : "委派"}模式。`, `本工作階段已鎖定為${lead.locked === "team" ? "團隊" : lead.locked === "swarm" ? "蜂群" : "委派"}模式。`) };
     const { team } = await teamOfLead(orca, lead);
     const next = input.mode === team.mode ? null : input.mode;
     await store.setSessionMode(input.terminalId, next);
@@ -442,14 +442,22 @@ export function createApi(deps: ApiDeps) {
       await notRemote(root);
       const settings = await deps.settings();
       const lang = toLanguage(language, settings.language === "auto" ? languageFromLocale(deps.locale()) : settings.language);
+      // The planner agent and model: what was asked, else the plugin's planner defaults, else claude with its own model.
+      const plannerAgent = agent?.trim() || settings.plannerAgent.trim() || "claude";
+      const plannerModel = model?.trim() || settings.plannerModel.trim() || undefined;
       let file = `${TEAMS_DIR}/${teamFileName(name || "team")}`;
       for (let index = 2; existsSync(join(root, file)); index += 1) file = `${TEAMS_DIR}/${teamFileName(`${name || "team"}-${index}`)}`;
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents());
-      await store.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, model, createdAt: new Date().toISOString() });
-      const { terminalId } = await adapter.launch({ path: root, workspaceId, agent: agent || "claude", model, prompt: `[ensemble:${launchId}]\n${prompt}`, focus: false });
+      await store.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, model: plannerModel, createdAt: new Date().toISOString() });
+      const { terminalId } = await adapter.launch({ path: root, workspaceId, agent: plannerAgent, model: plannerModel, prompt: `[ensemble:${launchId}]\n${prompt}`, focus: false });
       if (!store.planner(terminalId)) await store.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
       return { terminalId, file };
+    },
+    /** Forgets a planner job row (failed, finished or stuck) from the panel. */
+    dismissPlanner: async ({ terminalId }: { terminalId: string }) => {
+      await store.removePlanner(terminalId);
+      return { ok: true };
     },
     createTeam: async ({ root, name, presetId }: { root: string; name: string; presetId?: string }) => {
       await notRemote(root);

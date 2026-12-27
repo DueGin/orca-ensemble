@@ -111,7 +111,7 @@ export interface AppState {
   planners: { terminalId: string; file: string; goal: string; status: "planning" | "done" | "failed"; errors: string[]; startedAt: string }[];
   projects: ProjectView[];
   presets: Preset[];
-  settings: { language: "auto" | PromptLanguage; directive: boolean; defaultTeam: string };
+  settings: { language: "auto" | PromptLanguage; directive: boolean; defaultTeam: string; plannerAgent: string; plannerModel: string };
   locale: string;
   pluginReady: { cli: boolean; problems: string[] };
 }

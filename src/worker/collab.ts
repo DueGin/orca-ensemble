@@ -5,7 +5,7 @@ import * as z from "zod";
 import {
   addBatch, addHandoff, addPost, addTasks, assignTasks, attachPacket, batchToSummarize, briefText, claimPaths, claimTask, completeTask, confirmsBrief, createRun,
   DEFAULT_TEAM_ROUNDS, excerpt, finishMember, heldTasks, inboxOf, inboxText, leadInbox, markCollected, markHandoffDelivered, markInbox, markPlansNotified, markVerdictsDelivered, MAX_NUDGES,
-  MAX_ROUNDS, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask,
+  MAX_ROUNDS, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, owedHandoffs, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask,
   retireMember, retireRole, resolveHandoff, reviewPlan, returnToLead, roundComplete, runFinished, runSummary, startBatch, startRound, submitPlan, summarizeBatch, summarizeSwarm, taskBoardText, taskDetail, taskOf,
   taskReady, TO_ALL, touchMember, undeliveredHandoffs, undeliveredVerdicts, unstaffedRoles, updateMember, updateTasks, upsertMember, wakeMembers, workingMembers, mayTake,
   boardPage, type BoardTask, type Brief, type Handoff, type NewTask, type PendingBrief, type Run, type RunMember, type TaskChange,
@@ -28,6 +28,17 @@ import { claudeTranscript, claudeTurn, isOrcaMail, lastReplyFromScreen, orcaConv
 const BOARD_LIMIT = 24_000;
 
 const now = () => new Date().toISOString();
+
+/** A handoff moves a task the sender is doing, and the files it claims, to the receiver. */
+function handOverTask(run: Run, task: BoardTask | undefined, from: string, to: { agentId: string; role: string; title: string }, at: string): Run {
+  if (!task || task.owner !== from || task.state !== "doing") return run;
+  return {
+    ...run,
+    updatedAt: at,
+    tasks: run.tasks.map((entry) => (entry.id === task.id ? { ...entry, owner: to.agentId, ownerTitle: to.title, updatedAt: at } : entry)),
+    claims: run.claims.map((claim) => (claim.agentId === from && task.files.includes(claim.path) ? { ...claim, agentId: to.agentId, role: to.role } : claim)),
+  };
+}
 export interface Result {
   text?: string;
   isError?: boolean;
@@ -183,7 +194,7 @@ function roleSpec(ctx: LeadContext, name: string): MemberSpec | null {
 const headerFor = (spec: MemberSpec, lang: PromptLanguage) => (spec.formed ? promptsFor(lang).roleHeader(spec) : "");
 
 /** The roles of a run as prompts list them: its active members' roles, plus `extra`. */
-function rosterOf(ctx: LeadContext, run: Run, extra: readonly MemberSpec[] = []): RoleNote[] {
+function rosterOf(ctx: LeadContext, run: Run, extra: readonly Pick<MemberSpec, "name">[] = []): RoleNote[] {
   const names = [...new Set([...run.members.filter((member) => !member.retired).map((member) => member.role), ...extra.map((spec) => spec.name)].map(key))];
   return names.map((name) => roleSpec(ctx, name) ?? { name, folders: [], instructions: "" });
 }
@@ -812,11 +823,22 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
     for (const entry of taken.owed) {
       const member = memberOf(taken.run, entry.agentId);
       const tasks = entry.taskIds.map((id) => taskOf(taken.run, id)).filter((task): task is BoardTask => !!task);
-      if (!member || (!entry.round && !tasks.length)) continue;
-      const text = entry.round ? prompts.teamRoundPrompt(taken.run, member.readSeq) : prompts.taskReminderPrompt(taken.run, tasks);
+      // A swarm member that stopped while holding work handed to it still owes that handoff.
+      const handoffs = taken.run.mode === "swarm" ? owedHandoffs(taken.run, entry.agentId) : [];
+      if (!member || (!entry.round && !tasks.length && !handoffs.length)) continue;
+      const text = entry.round
+        ? prompts.teamRoundPrompt(taken.run, member.readSeq)
+        : handoffs.length
+          ? prompts.swarmReminderPrompt(taken.run, handoffs)
+          : prompts.taskReminderPrompt(taken.run, tasks);
       const sent = await sendWhenIdle(entry.agentId, text).catch(() => false);
       if (sent) {
-        await store.log(runId, entry.round ? [] : tasks.map((task) => ({ component: "tasks" as const, action: "notify" as const, direction: "out" as const, from: "plugin" as const, to: [entry.agentId], subject: task.id, note: "" })));
+        const logged = entry.round
+          ? []
+          : handoffs.length
+            ? handoffs.map((handoff) => ({ component: "handoffs" as const, action: "notify" as const, direction: "out" as const, from: "plugin" as const, to: [entry.agentId], subject: `H${handoff.seq}`, note: "" }))
+            : tasks.map((task) => ({ component: "tasks" as const, action: "notify" as const, direction: "out" as const, from: "plugin" as const, to: [entry.agentId], subject: task.id, note: "" }));
+        await store.log(runId, logged);
         continue;
       }
       await notReached(runId, entry.agentId, entry.dispatchedAt, { round: entry.round, reminded: !entry.round });
@@ -827,6 +849,7 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
   const run = store.get(runId)!;
   if (taken.kind === "handoff") {
     const P = promptsFor(run.language);
+    let deliveredAny = false;
     for (const { seq, handoff } of taken.handoffs) {
       const receiver = run.members.find((entry) => entry.agentId === handoff.to);
       const task = handoff.taskId ? taskOf(run, handoff.taskId) : null;
@@ -837,30 +860,37 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
       const spec = ctx ? roleSpec(ctx, receiver?.role ?? handoff.to) : null;
       let delivered = false;
       let agentId = receiver?.agentId ?? "";
-      // An idle receiver takes the note; a busy one, or a role with no member yet, gets a member started with it.
-      if (receiver) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
-      if (!delivered && spec) {
+      let startedTitle: string | null = null;
+      // A live receiver takes the note when idle; a busy one keeps it queued for its turn end. Only a role with no
+      // usable member gets a new member started with it.
+      const usable = receiver && !receiver.retired && receiver.state !== "failed";
+      if (usable) delivered = await sendWhenIdle(receiver.agentId, msg).catch(() => false);
+      if (!delivered && !usable && spec) {
         const started = await dispatch(ctx!, run.leadAgentId, spec, msg, run.language).catch(() => null);
         if (started) {
           agentId = started.agentId;
+          startedTitle = started.title;
           delivered = true;
         }
       }
       if (delivered) {
+        deliveredAny = true;
         await store.mutate(runId, (current) => {
-          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec!.name, agentId, title: spec!.name, task: "" }, now());
-          return resolveHandoff(withMember, seq, agentId, now());
+          const withMember = memberOf(current, agentId) ? current : upsertMember(current, { role: spec!.name, agentId, title: startedTitle ?? spec!.name, task: "" }, now());
+          const woken = updateMember(withMember, agentId, { state: "working", collected: false, dispatchedAt: now(), reminders: 0 }, now());
+          return resolveHandoff(woken, seq, agentId, now());
         });
         await store.log(runId, [{ component: "handoffs" as const, action: "handoff" as const, direction: "out" as const, from: "plugin" as const, to: [agentId], subject: `H${seq}`, note: "" }]);
       }
     }
-    await advance(runId, depth + 1);
+    // Nothing went in (the receiver is busy): its turn end or the sweep delivers it then.
+    if (deliveredAny) await advance(runId, depth + 1);
     return;
   }
   const sent = await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadNoticePrompt(run), 4).catch(() => false);
   // Not sent (the lead is busy): give the notice back, so the lead's turn end or the sweep sends it.
   if (!sent) await store.mutate(runId, (current) => (current.notifiedRound === taken.round ? { ...current, notifiedRound: taken.previous } : current));
-  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : run.mode === "swarm" ? "all results returned" : `batch ${taken.round}`, note: "" }]);
+  else await store.log(runId, [{ component: run.mode === "team" ? "tasks" : run.mode === "swarm" ? "handoffs" : "reports", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: run.mode === "team" ? String(taken.round) : run.mode === "swarm" ? (runFinished(run) ? "all results returned" : "not finished") : `batch ${taken.round}`, note: "" }]);
 }
 
 /**
@@ -914,6 +944,7 @@ async function finishIfCurrent(runId: string, seen: RunMember, endedAt: number, 
 
 /** A member's result when its agent stopped or its terminal was closed before it reported. */
 const GONE_NOTE = "(the member's agent stopped or its terminal was closed)";
+const PLANNER_GONE_NOTE = "Planner terminal closed before finishing.";
 
 /** How long ago `since` was, as `42 s` or `9.8 min`. */
 export function workedFor(since: string, at: number = Date.now()): string {
@@ -1097,6 +1128,22 @@ export async function onAgentStatus(payload: { terminalId?: string; state: strin
   }
 }
 
+/** Marks planner jobs whose terminal is gone as failed: called by the worker's liveness loop, twice in a row. */
+export async function reapGonePlanners(store: Store, adapter: OrcaAdapter, missing: Set<string>): Promise<void> {
+  const seenRecently = (id: string) => Date.now() - (adapter.agents.get(id)?.at ?? 0) < 120_000;
+  for (const job of store.planners().filter((entry) => entry.status === "planning")) {
+    if (seenRecently(job.terminalId) || (await adapter.terminalAlive(job.terminalId).catch(() => true))) {
+      missing.delete(job.terminalId);
+      continue;
+    }
+    if (missing.has(job.terminalId)) {
+      await store.setPlanner({ ...job, status: "failed", errors: [PLANNER_GONE_NOTE], endedAt: now() });
+      missing.delete(job.terminalId);
+    } else missing.add(job.terminalId);
+  }
+  for (const id of missing) if (store.planner(id)?.status !== "planning") missing.delete(id);
+}
+
 /** A planner's turn ended: check the team file it wrote, and open it in the team editor. */
 async function finishPlanner(terminalId: string): Promise<void> {
   const job = store.planner(terminalId);
@@ -1127,9 +1174,15 @@ async function trySummarize(leadId: string): Promise<boolean> {
   if (!newest) return true;
   if (newest.mode === "swarm") {
     if (newest.handoffs.some((handoff) => handoff.kind === "summary")) return true;
-    const returned = newest.handoffs.filter((handoff) => handoff.kind === "return").at(-1);
-    if (!returned) return true;
-    const turn = await turnEnded(leadId, Date.parse(returned.at));
+    const returned = newest.handoffs.filter((handoff) => handoff.kind === "return");
+    if (!returned.length) return true;
+    // The lead sums up once the run is finished and it has collected the results with agent-team wait: before that,
+    // its last reply is the kickoff or a mid-run message, not the summary.
+    const owners = new Set(returned.map((handoff) => handoff.from));
+    const collected = newest.members.filter((member) => owners.has(member.agentId));
+    if (!runFinished(newest) || !collected.length || !collected.every((member) => member.collected)) return false;
+    const since = newest.leadCollectedAt ? Date.parse(newest.leadCollectedAt) : Date.parse(returned.at(-1)!.at);
+    const turn = await turnEnded(leadId, since);
     const summary = turn.ended === true ? turn.text : turn.ended === null && orca().isIdle(leadId) ? await lastMessage(leadId) : null;
     if (!summary) return false;
     await asActor("lead", () => store.mutate(newest.id, (current) => summarizeSwarm(current, summary, now())));
@@ -1226,7 +1279,7 @@ function leadTeamRun(leadId: string): Run | undefined {
 /** The plugin is about to act on its own (hand out a task, start a round), so a wait shouldn't stop yet. */
 function nextStepPending(run: Run): boolean {
   const step = nextStep(run);
-  return step.kind === "dispatch" || step.kind === "verdicts" || step.kind === "next-round";
+  return step.kind === "dispatch" || step.kind === "verdicts" || step.kind === "next-round" || step.kind === "deliver-handoff";
 }
 
 /** The caller's team run; a member that is idle in the run's view but calls a tool is in a turn, so it is marked working. */
@@ -1641,8 +1694,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       rounds: z.number().int().min(1).max(MAX_ROUNDS).optional().describe(tr("1 = work only; 2 (default) adds a review round in which members check each other's done tasks", "1 = 只做工作；2（默认）增加一轮互评，成员检查彼此已完成的任务", "1 = 只做工作；2（預設）增加一輪互評，成員檢查彼此已完成的任務")),
       planApproval: z.boolean().optional().describe(tr("Members submit a plan per task and wait for your approval before doing it", "成员每个任务先提交计划，等你批准后再做", "成員每個任務先提交計畫，等你核准後再做")),
       reason: z.string().optional().describe(tr("In auto mode: why team mode fits this request", "自动模式下：为什么这个需求适合团队模式", "自動模式下：為什麼這個需求適合團隊模式")),
+      entryRole: z.string().optional().describe(tr("Auto-approved teams only: the role or candidate that receives the goal first; giving one starts a swarm run instead of a team", "仅自动审批的团队：第一个接到目标的角色或候选成员；给出后启动蜂群运行而非团队运行", "僅自動核准的團隊：第一個接到目標的角色或候選成員；給出後啟動蜂群執行而非團隊執行")),
+      entryContext: z.string().optional().describe(tr("Auto-approved swarm runs only: opening context for the entry member", "仅自动审批的蜂群运行：给入口成员的开场说明", "僅自動核准的蜂群執行：給入口成員的開場說明")),
     }),
-    async execute({ brief, tasks, roles, rounds, planApproval, reason }, { agent }) {
+    async execute({ brief, tasks, roles, rounds, planApproval, reason, entryRole, entryContext }, { agent }) {
       const ctx = await leadContext(agent);
       if (!allowsMode(ctx.effective, "team") && !allowsMode(ctx.effective, "swarm")) return fail(refusal(ctx));
       const plan: NewTask[] = (tasks ?? []).map((task) => ({ title: task.title, detail: task.detail, role: task.role?.trim() || null, after: (task.after ?? []).map(String), files: task.files }));
@@ -1673,10 +1728,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
         tr(`Roles: ${pending.roles.join(", ")} · rounds: ${pending.rounds}${pending.planApproval ? " · plans need your approval" : ""}`, `角色：${pending.roles.join(", ")} · 轮数：${pending.rounds}${pending.planApproval ? " · 计划需要你审批" : ""}`, `角色：${pending.roles.join(", ")} · 輪數：${pending.rounds}${pending.planApproval ? " · 計畫需要你審核" : ""}`),
       ];
       if (auto) {
-        // A team locked to swarm starts its runs as swarms: the entry member is the brief's first role.
-        const swarm = ctx.effective === "swarm";
+        // Same rule as kickoff: a swarm lock, or an auto-approved team given an entry role, starts a swarm run.
+        const swarm = ctx.effective === "swarm" || (ctx.effective === "auto" && !!entryRole?.trim());
         const started = swarm
-          ? await startSwarm(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "", undefined, undefined)
+          ? await startSwarm(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "", entryRole, entryContext)
           : await startTeam(await leadContext(agent), agent.id, store.pendingBrief(agent.id) ?? pending, "");
         if (started.isError) {
           return fail([
@@ -1783,9 +1838,10 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
     let run = await store.create(createRun({ id: store.newId(), leadAgentId: leadId, workspaceId: ctx.workspaceId, mode: "swarm", title: full.title, reason: pending.reason, rounds: 1, brief: full, planApproval: false, language: lang, now: now() }));
     await store.setPendingBrief(leadId, null);
     const P = promptsFor(lang);
-    const roster: RoleNote[] = [spec];
+    // The roster lists every role of the brief, so the entry member knows whom it can hand off to.
+    const roster = rosterOf(ctx, run, [...pending.roles.map((name) => ({ name })), spec]);
     const goalContext = entryContext?.trim() || "";
-    const kickoffPrompt = P.swarmKickoffPrompt(run, full, roster, spec, goalContext ? P.roleHeader(spec) : "");
+    const kickoffPrompt = P.swarmKickoffPrompt(run, full, roster, spec, headerFor(spec, lang), goalContext);
     const lines: string[] = [];
     const lock = `${run.id}:${key(spec.name)}`;
     staffing.add(lock);
@@ -2086,7 +2142,9 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
                   `没有成员在工作：插件无法为 ${unstaffed.map((failure) => `${failure.role}（${failure.message}）`).join("；")} 启动成员，每 30 秒会重试一次。请排除原因，或把任务交给别的角色（${L.tasks}）；需要用户处理时告诉用户。`,
                   `沒有成員在工作：外掛無法為 ${unstaffed.map((failure) => `${failure.role}（${failure.message}）`).join("；")} 啟動成員，每 30 秒會重試一次。請排除原因，或把任務交給別的角色（${L.tasks}）；需要使用者處理時告訴使用者。`,
                 )
-              : tr(`Members are still working. ${endTurn}`, `成员还在工作。${endTurn}`, `成員還在工作。${endTurn}`);
+              : run.mode === "swarm" && stalled
+                ? tr(`The swarm run is not finished. ${stalled} ${endTurn}`, `蜂群运行尚未结束。${stalled}${endTurn}`, `蜂群執行尚未結束。${stalled}${endTurn}`)
+                : tr(`Members are still working. ${endTurn}`, `成员还在工作。${endTurn}`, `成員還在工作。${endTurn}`);
       return leadMail(agent.id, ok(`${head}\n\n${text}`, { runId: run.id, final, members: run.members.map(({ role, title, state }) => ({ role, title, state })) }));
     },
   });
@@ -2460,6 +2518,8 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       const targetMember = run.members.find((entry) => !entry.retired && (key(entry.role) === key(to) || key(entry.title) === key(to)));
       const spec = ctx ? roleSpec(ctx, to) : null;
       if (!spec && !targetMember) return fail(tr(`No role or member "${to}" in this swarm. Members: ${run.members.filter((entry) => !entry.retired).map((entry) => memberName(entry)).join(", ")}.`, `蜂群中没有角色或成员「${to}」。成员：${run.members.filter((entry) => !entry.retired).map((entry) => memberName(entry, true)).join("、")}。`, `蜂群中沒有角色或成員「${to}」。成員：${run.members.filter((entry) => !entry.retired).map((entry) => memberName(entry, true)).join("、")}。`));
+      // A handoff to yourself would owe the work back to you once your turn ends, so it is refused.
+      if (targetMember?.agentId === agent.id) return fail(tr("You cannot hand off to yourself. Pick another member, or keep working on it.", "不能把工作交给你自己。请选择其他成员，或继续自己完成。", "不能把工作交給你自己。請選擇其他成員，或繼續自己完成。"));
       const ctx2 = ctx ?? await leadContext({ id: run.leadAgentId, workspaceId: run.workspaceId });
       const task = taskId ? taskOf(run, taskId) : null;
       const P = promptsFor(run.language);
@@ -2480,8 +2540,13 @@ function buildTools(lang: PromptLanguage): { lead: ToolDef[]; member: ToolDef[] 
       await store.mutate(run.id, (current) => {
         const withMember = receiver && !memberOf(current, receiver.agentId) ? upsertMember(current, { role: receiver.role, agentId: receiver.agentId, title: receiver.title, task: "" }, now()) : current;
         const { run: withHandoff, handoff } = addHandoff(withMember, { at: now(), from: agent.id, to: receiver?.agentId ?? spec!.name, taskId: taskId ?? null, kind: "pass", context: excerpt(context, 2000) }, now());
+        // The receiver takes over the task and its file claims, so the sender's turn end does not nudge it about work it handed off.
+        const moved = taskId && receiver ? handOverTask(withHandoff, taskOf(withHandoff, taskId), agent.id, receiver, now()) : withHandoff;
         // Not delivered: it stays owed, and the plugin hands it over when the receiver is free.
-        return delivered ? markHandoffDelivered(withHandoff, handoff.seq, now()) : withHandoff;
+        if (!delivered || !receiver) return moved;
+        // A delivered handoff is a new turn for the receiver, so it is working again (not done) until it reports back.
+        const woken = updateMember(moved, receiver.agentId, { state: "working", collected: false, dispatchedAt: now(), reminders: 0 }, now());
+        return markHandoffDelivered(woken, handoff.seq, now());
       });
       await advance(run.id);
       return withMail(run.id, agent.id, ok(delivered
