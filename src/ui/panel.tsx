@@ -7,11 +7,12 @@ import { t } from "./i18n";
 import { Button, Icon, Segmented, Spinner } from "./kit";
 import { call, onChanged, orca } from "./orca";
 import { SessionTab } from "./panel/session";
-import { StartTab } from "./panel/start";
+import { StartTab, type OverrideTarget } from "./panel/start";
 import { PresetEditor } from "./panel/preset-editor";
+import { OverrideEditor } from "./panel/override-editor";
 import { TeamsTab } from "./panel/teams";
 import { reloadTeamFiles } from "./panel/team-files";
-import type { Preset } from "../shared/team";
+import type { Preset, Team } from "../shared/team";
 
 type Tab = "session" | "start" | "teams";
 
@@ -66,6 +67,8 @@ function App() {
   const [tab, setTab] = useState<Tab>("session");
   const [selected, setSelected] = useState<string | null>(null);
   const [editingPreset, setEditingPreset] = useState<Preset | null>(null);
+  const [overrides, setOverrides] = useState<Record<string, Team>>({});
+  const [editingOverride, setEditingOverride] = useState<OverrideTarget | null>(null);
   const focusedPath = state?.focused?.path ?? null;
   const here = useMemo(() => (state?.leads ?? []).filter((lead) => lead.path === focusedPath), [state, focusedPath]);
   // A workspace without a session opens on Start.
@@ -75,6 +78,28 @@ function App() {
     opened.current = true;
     if (!here.length && !state.leads.some((lead) => !lead.ended)) setTab("start");
   }, [state, here]);
+
+  const resetOverride = useCallback((key: string) => {
+    setOverrides((prev) => {
+      if (!(key in prev)) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }, []);
+
+  const applyOverride = useCallback((key: string, next: Team | null) => {
+    setOverrides((prev) => {
+      if (next === null) {
+        if (!(key in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      }
+      return { ...prev, [key]: next };
+    });
+    setEditingOverride(null);
+  }, []);
 
   if (!state) {
     return (
@@ -100,7 +125,17 @@ function App() {
   }
 
   return (
-    <div className="stack" style={{ "--gap": "0px", minHeight: "100vh" } as React.CSSProperties}>
+    <>
+      {editingOverride ? (
+        <OverrideEditor
+          baseTeam={editingOverride.baseTeam}
+          initialTeam={editingOverride.initialTeam}
+          templateLabel={editingOverride.label}
+          onApply={(next) => applyOverride(editingOverride.key, next)}
+          onCancel={() => setEditingOverride(null)}
+        />
+      ) : null}
+      <div className="stack" style={{ "--gap": "0px", minHeight: "100vh", display: editingOverride ? "none" : undefined } as React.CSSProperties}>
       <div className="stick pad stack" style={{ "--gap": "10px", paddingBottom: 8, borderBottom: "1px solid var(--border)" } as React.CSSProperties}>
         <div className="row between">
           <div className="row">
@@ -131,10 +166,19 @@ function App() {
       </div>
       <div className="pad">
         {tab === "session" ? <SessionTab state={state} selected={selected} onSelect={setSelected} onStart={() => setTab("start")} refresh={refresh} /> : null}
-        {tab === "start" ? <StartTab state={state} onStarted={(terminalId) => { setSelected(terminalId); setTab("session"); refresh(); }} /> : null}
+        {tab === "start" ? (
+          <StartTab
+            state={state}
+            overrides={overrides}
+            onEditOverride={setEditingOverride}
+            onResetOverride={resetOverride}
+            onStarted={(terminalId) => { setSelected(terminalId); setTab("session"); refresh(); }}
+          />
+        ) : null}
         {tab === "teams" ? <TeamsTab state={state} refresh={refresh} onEditPreset={setEditingPreset} /> : null}
       </div>
-    </div>
+      </div>
+    </>
   );
 }
 
