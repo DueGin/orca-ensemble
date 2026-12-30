@@ -501,6 +501,50 @@ describe("team mode through agent-team", () => {
   });
 });
 
+describe("posts to a busy lead (#89)", () => {
+  const post = (agent: string, text: string) => shim(agent, "post", { kind: "question", text, to: ["lead"] });
+  /** A team run with both members at work and the lead in a turn of its own. */
+  const busyRun = async () => {
+    await store.setLead(lead("team"));
+    await shim("lead1", "brief", { brief: { title: "Todo", goal: "A todo list", requirements: ["three items"], acceptance: ["three lines"] }, tasks: [{ title: "Write the list", role: "writer" }, { title: "Write the checks", role: "checker" }] });
+    await store.setPendingBrief("lead1", { ...store.pendingBrief("lead1")!, confirmedBy: "panel" });
+    expect((await shim("lead1", "kickoff", { userConfirmation: "confirmed in panel" })).isError).toBe(false);
+    const [writer, checker] = fake.launched.map((entry) => entry.terminalId);
+    fake.agents.set("lead1", { terminalId: "lead1", title: null, agent: "claude", state: "working", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    fake.sent = [];
+    return { id: store.leadRun("lead1", true)!.id, writer: writer!, checker: checker! };
+  };
+  const toLead = () => fake.sent.filter((entry) => entry.terminalId === "lead1").map((entry) => entry.text);
+
+  const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  /** The lead got both questions, each once. */
+  const expectBoth = async (id: string) => {
+    await vi.waitFor(() => expect(store.get(id)!.leadInboxSeq).toBe(store.get(id)!.posts.at(-1)!.seq), { timeout: 10_000 });
+    const texts = toLead().join("\n");
+    expect(texts.split("Which format?")).toHaveLength(2);
+    expect(texts.split("Which folder?")).toHaveLength(2);
+  };
+
+  it("sends every post at the lead's turn end when no notice went in before it", async () => {
+    const { id, writer, checker } = await busyRun();
+    await Promise.all([post(writer, "Which format?"), pause(300).then(() => post(checker, "Which folder?"))]);
+    expect(toLead()).toEqual([]);
+    fake.idle("lead1");
+    await advance(id);
+    await expectBoth(id);
+  }, 30_000);
+
+  it("keeps a post whose notice was given up while a newer one was still being tried", async () => {
+    const { id, writer, checker } = await busyRun();
+    // The first post is tried for 3 s, the second from 2 s on; the lead's turn ends in between the two giving up.
+    const posts = [post(writer, "Which format?"), pause(2000).then(() => post(checker, "Which folder?"))];
+    await pause(3500);
+    fake.idle("lead1");
+    await Promise.all(posts);
+    await expectBoth(id);
+  }, 30_000);
+});
+
 describe("a team that auto-approves briefs", () => {
   it("starts the team when the brief is recorded, without the user's confirmation", async () => {
     await store.setLead({ ...lead("team"), team: { ...team("team"), autoApprove: true } });

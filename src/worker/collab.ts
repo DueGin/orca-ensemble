@@ -677,8 +677,14 @@ type Action =
   | { kind: "round"; run: Run }
   | { kind: "remind"; run: Run; owed: { agentId: string; round: boolean; taskIds: string[]; dispatchedAt: string }[] }
   | { kind: "handoff"; handoffs: { seq: number; handoff: Handoff }[] }
-  | { kind: "tell"; mail: number; previousMail: number; attention: { agentId: string; told: string; previous: string }[] }
+  | { kind: "tell"; mail: number; attention: { agentId: string; told: string; previous: string }[] }
   | { kind: "notify"; round: number; previous: number };
+
+/**
+ * Runs whose lead is being told something right now, and whether more came up for it meanwhile. One notice goes out at a
+ * time: with two, the later one took the posts of the first as told and marked them read though they never went in (#89).
+ */
+const telling = new Map<string, { more: boolean }>();
 
 /**
  * After a change: staff roles that have work, hand open tasks to idle members, tell the lead about plans waiting for it,
@@ -746,14 +752,21 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
       return started;
     }
     if (step.kind === "tell-lead") {
+      // The notice on its way doesn't have this yet: it is told once that one went in or was given back.
+      const underway = telling.get(runId);
+      if (underway) {
+        underway.more = true;
+        return current;
+      }
       // Marked as told before sending, so two callers never send it twice; given back below when it isn't sent.
       const attention = step.attention.map((agentId) => {
         const member = memberOf(current, agentId)!;
         return { agentId, told: member.dispatchedAt, previous: member.attentionTold };
       });
-      action = { kind: "tell", mail: step.mail, previousMail: current.leadMailNotified, attention };
+      action = { kind: "tell", mail: step.mail, attention };
       let next: Run = step.mail ? { ...current, leadMailNotified: Math.max(current.leadMailNotified, step.mail) } : current;
       for (const entry of attention) next = updateMember(next, entry.agentId, { attentionTold: entry.told }, now());
+      telling.set(runId, { more: false });
       return next;
     }
     if (step.kind === "notify-lead") {
@@ -810,20 +823,28 @@ async function moveAlong(runId: string, depth: number): Promise<void> {
     return;
   }
   if (taken.kind === "tell") {
-    const run = store.get(runId)!;
-    const mail = leadInbox(run).filter((post) => post.seq > Math.max(taken.previousMail, run.leadInboxSeq) && post.seq <= taken.mail);
-    const attention = taken.attention.map((entry) => memberOf(run, entry.agentId)).filter((member): member is RunMember => !!member);
-    const sent = mail.length || attention.length ? await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadAttentionPrompt(run, mail, attention), 4).catch(() => false) : true;
-    if (sent) {
-      await store.mutate(runId, (current) => (mail.length ? markInbox(current, "lead", mail.at(-1)!.seq, now()) : current));
-      if (mail.length || attention.length) await store.log(runId, [{ component: run.mode === "delegation" ? "reports" : "board", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: mail.length ? `#${mail.at(-1)!.seq}` : "attention", note: excerpt([...mail.map((post) => post.text), ...attention.map((member) => `${member.title}: needs the user`)].join(" · "), 140) }]);
-    } else {
-      // The lead is busy: give the notice back, so its turn end or the sweep sends it (mail also rides its command output).
-      await store.mutate(runId, (current) => {
-        let back: Run = current.leadMailNotified === taken.mail ? { ...current, leadMailNotified: taken.previousMail } : current;
-        for (const entry of taken.attention) if (memberOf(back, entry.agentId)?.attentionTold === entry.told) back = updateMember(back, entry.agentId, { attentionTold: entry.previous }, now());
-        return back;
-      });
+    try {
+      const run = store.get(runId)!;
+      // Everything the lead hasn't been given, not only what is new since the last notice: that one may not have gone in.
+      const mail = leadInbox(run).filter((post) => post.seq <= taken.mail);
+      const attention = taken.attention.map((entry) => memberOf(run, entry.agentId)).filter((member): member is RunMember => !!member);
+      const sent = mail.length || attention.length ? await sendWhenIdle(run.leadAgentId, promptsFor(run.language).leadAttentionPrompt(run, mail, attention), 4).catch(() => false) : true;
+      if (sent) {
+        await store.mutate(runId, (current) => (mail.length ? markInbox(current, "lead", mail.at(-1)!.seq, now()) : current));
+        if (mail.length || attention.length) await store.log(runId, [{ component: run.mode === "delegation" ? "reports" : "board", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: mail.length ? `#${mail.at(-1)!.seq}` : "attention", note: excerpt([...mail.map((post) => post.text), ...attention.map((member) => `${member.title}: needs the user`)].join(" · "), 140) }]);
+      } else {
+        // The lead is busy: give the notice back, so its turn end or the sweep sends it (mail also rides its command output).
+        await store.mutate(runId, (current) => {
+          let back: Run = { ...current, leadMailNotified: current.leadInboxSeq };
+          for (const entry of taken.attention) if (memberOf(back, entry.agentId)?.attentionTold === entry.told) back = updateMember(back, entry.agentId, { attentionTold: entry.previous }, now());
+          return back;
+        });
+      }
+    } finally {
+      const { more } = telling.get(runId)!;
+      telling.delete(runId);
+      // Not awaited: the caller is often a member's command, which has nothing to do with what came up meanwhile.
+      if (more) void advance(runId).catch((error) => console.error(`[ensemble] telling the lead of ${runId}`, error));
     }
     return;
   }
