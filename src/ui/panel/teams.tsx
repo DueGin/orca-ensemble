@@ -2,6 +2,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { runtimeLabel, teamTitle, type Preset, type Team } from "../../shared/team";
 import type { AppState } from "../../shared/views";
+import { focusAgent } from "../focus";
 import { t } from "../i18n";
 import { Badge, Button, Empty, Icon, Spinner } from "../kit";
 import { call } from "../orca";
@@ -116,7 +117,7 @@ export function TeamsTab({ state, refresh, onEditPreset }: { state: AppState; re
               {job.status === "planning" ? <Spinner /> : <Icon name={job.status === "done" ? "check" : "alert"} style={{ color: job.status === "done" ? "var(--ok)" : "var(--bad)" }} />}
               <span className="grow ellipsis">{t(job.status === "planning" ? "app.teams.planning" : job.status === "done" ? "app.teams.planned" : "app.teams.planFailed", { file: job.file.split("/").pop() ?? job.file })}</span>
               {job.status === "done" ? <Button size="sm" variant="ghost" icon="external" onClick={() => open(job.file)} /> : null}
-              {job.status === "planning" ? <Button size="sm" variant="ghost" icon="terminal" title={t("app.focus")} onClick={() => void call("focus", { terminalId: job.terminalId })} /> : null}
+              {job.status === "planning" ? <Button size="sm" variant="ghost" icon="terminal" title={t("app.focus")} onClick={() => focusAgent(job.terminalId)} /> : null}
               <Button size="sm" variant="ghost" icon="x" title={t("app.teams.dismiss")} onClick={() => void call("dismissPlanner", { terminalId: job.terminalId }).then(() => refresh())} />
             </div>
           ))}

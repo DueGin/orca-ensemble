@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { TEAM_MODES, type TeamMode } from "../../shared/modes";
 import { runtimeLabel } from "../../shared/team";
 import type { AppState, LeadView } from "../../shared/views";
+import { focusAgent } from "../focus";
 import { t } from "../i18n";
 import { AgentAvatar, Badge, Button, Dot, Empty, Icon, Segmented, stateTone, useNow } from "../kit";
 import { call } from "../orca";
@@ -53,7 +54,7 @@ function SessionCard({ lead, refresh }: { lead: LeadView; refresh(): void }) {
             <Dot tone={lead.ended ? "var(--muted-fg)" : stateTone(lead.state)} live={lead.state === "working"} />
             {stateLabel(lead)}
           </Badge>
-          {!lead.ended ? <Button icon="terminal" size="sm" variant="ghost" title={t("app.focus")} onClick={() => void call("focus", { terminalId: lead.terminalId })} /> : null}
+          {!lead.ended ? <Button icon="terminal" size="sm" variant="ghost" title={t("app.focus")} onClick={() => focusAgent(lead.terminalId)} /> : null}
         </div>
       </div>
       <div className="stack" style={{ "--gap": "6px" } as CSSProperties}>
@@ -127,7 +128,7 @@ function Members({ lead }: { lead: LeadView }) {
           {rows.map((member) => {
             const state = member.runState === "attention" ? "blocked" : member.state;
             return (
-              <button key={member.terminalId} type="button" className="card click row" style={{ padding: "6px 8px", textAlign: "left", opacity: member.retired ? 0.55 : 1 } as CSSProperties} onClick={() => void call("focus", { terminalId: member.terminalId })} title={t("app.focus")}>
+              <button key={member.terminalId} type="button" className="card click row" style={{ padding: "6px 8px", textAlign: "left", opacity: member.retired ? 0.55 : 1 } as CSSProperties} onClick={() => focusAgent(member.terminalId)} title={t("app.focus")}>
                 <span className="member-avatar" style={{ "--tone": stateTone(state) } as CSSProperties}>
                   <AgentAvatar agent={member.agent} model={member.model} size={22} title={`${member.agent}${member.model ? ` · ${member.model}` : ""}`} />
                   <span className={`member-state${state === "working" ? " live" : ""}`} />
@@ -156,11 +157,11 @@ function RunSection({ lead }: { lead: LeadView }) {
   useEffect(() => setPage(null), [run?.id]);
   if (!run) return lead.pendingBrief ? null : <span className="small muted">{t("session.noRun")}</span>;
   if (page) {
-    return <ComponentDetail runId={run.id} page={page} compact onBack={() => setPage(null)} onOpen={setPage} onFocusAgent={(terminalId) => void call("focus", { terminalId })} />;
+    return <ComponentDetail runId={run.id} page={page} compact onBack={() => setPage(null)} onOpen={setPage} onFocusAgent={focusAgent} />;
   }
   return (
     <div className="stack" style={{ "--gap": "8px" } as CSSProperties}>
-      <RunOverview run={run} pending={lead.pendingBrief} leadId={lead.terminalId} live={live} onOpen={setPage} onFocusAgent={(terminalId) => void call("focus", { terminalId })} />
+      <RunOverview run={run} pending={lead.pendingBrief} leadId={lead.terminalId} live={live} onOpen={setPage} onFocusAgent={focusAgent} />
       <div className="row between">
         <Button icon="external" size="sm" onClick={() => void call("openReport", { runId: run.id })}>{t("app.openReport")}</Button>
         {lead.runCount > 1 ? <span className="tiny muted">{t("app.runs", { count: lead.runCount })}</span> : null}
