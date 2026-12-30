@@ -434,7 +434,8 @@ function normalizeRun(run) {
     language: run.language ?? "en",
     planApproval: run.planApproval ?? false,
     leadInboxSeq: run.leadInboxSeq ?? 0,
-    leadMailNotified: run.leadMailNotified ?? run.leadInboxSeq ?? 0,
+    // No notice is on its way when a run is read from disk: one that was when the worker stopped goes out again (#89).
+    leadMailNotified: run.leadInboxSeq ?? 0,
     leadCollectedAt: run.leadCollectedAt ?? "",
     events: Array.isArray(run.events) ? run.events : [],
     batches: Array.isArray(run.batches) ? run.batches : [],
@@ -10042,8 +10043,18 @@ ${model ?? ""}`;
   piModels() {
     return this.agentModels("pi");
   }
-  async focusTerminal(terminalId) {
-    await this.orca.host.call("terminal.focus", { terminalId }).catch(() => this.runCli(["terminal", "switch", "--terminal", terminalId]).catch(() => void 0));
+  /**
+   * Shows an agent in Orca. Orca's host API and CLI can bring up a terminal, not a chat's tab: for a chat this opens its
+   * workspace, and `shown` says so (#90). Never throws; `shown` is null, with Orca's `error`, when nothing came up.
+   */
+  async focusTerminal(terminalId, workspaceId) {
+    const failed = (error2) => ({ shown: null, error: error2 instanceof Error ? error2.message : String(error2) });
+    if (isChatHandle(terminalId)) {
+      const workspace = worktreeSelector(workspaceId)?.replace(/^id:/, "");
+      if (!workspace) return { shown: null, error: "the chat's workspace is unknown" };
+      return this.orca.host.call("workspace.open", { workspaceId: workspace }).then(() => ({ shown: "workspace" }), failed);
+    }
+    return this.orca.host.call("terminal.focus", { terminalId }).catch(() => this.runCli(["terminal", "switch", "--terminal", terminalId])).then(() => ({ shown: "agent" }), failed);
   }
   async closeTerminal(terminalId) {
     await this.orca.host.call("terminal.close", { terminalId }).catch(() => this.runCli(["terminal", "close", "--terminal", terminalId]).catch(() => void 0));
@@ -11376,6 +11387,7 @@ async function staff(runId) {
     }
   }
 }
+var telling = /* @__PURE__ */ new Map();
 function advance(runId, depth = 0) {
   return asActor("plugin", () => moveAlong(runId, depth));
 }
@@ -11433,13 +11445,19 @@ async function moveAlong(runId, depth) {
       return started;
     }
     if (step.kind === "tell-lead") {
+      const underway = telling.get(runId);
+      if (underway) {
+        underway.more = true;
+        return current;
+      }
       const attention = step.attention.map((agentId) => {
         const member = memberOf(current, agentId);
         return { agentId, told: member.dispatchedAt, previous: member.attentionTold };
       });
-      action = { kind: "tell", mail: step.mail, previousMail: current.leadMailNotified, attention };
+      action = { kind: "tell", mail: step.mail, attention };
       let next = step.mail ? { ...current, leadMailNotified: Math.max(current.leadMailNotified, step.mail) } : current;
       for (const entry of attention) next = updateMember(next, entry.agentId, { attentionTold: entry.told }, now());
+      telling.set(runId, { more: false });
       return next;
     }
     if (step.kind === "notify-lead") {
@@ -11492,19 +11510,25 @@ async function moveAlong(runId, depth) {
     return;
   }
   if (taken.kind === "tell") {
-    const run2 = store.get(runId);
-    const mail = leadInbox(run2).filter((post) => post.seq > Math.max(taken.previousMail, run2.leadInboxSeq) && post.seq <= taken.mail);
-    const attention = taken.attention.map((entry) => memberOf(run2, entry.agentId)).filter((member) => !!member);
-    const sent2 = mail.length || attention.length ? await sendWhenIdle(run2.leadAgentId, promptsFor(run2.language).leadAttentionPrompt(run2, mail, attention), 4).catch(() => false) : true;
-    if (sent2) {
-      await store.mutate(runId, (current) => mail.length ? markInbox(current, "lead", mail.at(-1).seq, now()) : current);
-      if (mail.length || attention.length) await store.log(runId, [{ component: run2.mode === "delegation" ? "reports" : "board", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: mail.length ? `#${mail.at(-1).seq}` : "attention", note: excerpt([...mail.map((post) => post.text), ...attention.map((member) => `${member.title}: needs the user`)].join(" · "), 140) }]);
-    } else {
-      await store.mutate(runId, (current) => {
-        let back = current.leadMailNotified === taken.mail ? { ...current, leadMailNotified: taken.previousMail } : current;
-        for (const entry of taken.attention) if (memberOf(back, entry.agentId)?.attentionTold === entry.told) back = updateMember(back, entry.agentId, { attentionTold: entry.previous }, now());
-        return back;
-      });
+    try {
+      const run2 = store.get(runId);
+      const mail = leadInbox(run2).filter((post) => post.seq <= taken.mail);
+      const attention = taken.attention.map((entry) => memberOf(run2, entry.agentId)).filter((member) => !!member);
+      const sent2 = mail.length || attention.length ? await sendWhenIdle(run2.leadAgentId, promptsFor(run2.language).leadAttentionPrompt(run2, mail, attention), 4).catch(() => false) : true;
+      if (sent2) {
+        await store.mutate(runId, (current) => mail.length ? markInbox(current, "lead", mail.at(-1).seq, now()) : current);
+        if (mail.length || attention.length) await store.log(runId, [{ component: run2.mode === "delegation" ? "reports" : "board", action: "notify", direction: "out", from: "plugin", to: ["lead"], subject: mail.length ? `#${mail.at(-1).seq}` : "attention", note: excerpt([...mail.map((post) => post.text), ...attention.map((member) => `${member.title}: needs the user`)].join(" · "), 140) }]);
+      } else {
+        await store.mutate(runId, (current) => {
+          let back = { ...current, leadMailNotified: current.leadInboxSeq };
+          for (const entry of taken.attention) if (memberOf(back, entry.agentId)?.attentionTold === entry.told) back = updateMember(back, entry.agentId, { attentionTold: entry.previous }, now());
+          return back;
+        });
+      }
+    } finally {
+      const { more } = telling.get(runId);
+      telling.delete(runId);
+      if (more) void advance(runId).catch((error2) => console.error(`[ensemble] telling the lead of ${runId}`, error2));
     }
     return;
   }
@@ -13634,9 +13658,14 @@ ${prompt}`, focus: false });
     openReport,
     start,
     adopt,
+    // `shown` is "workspace" for a chat: Orca lets a plugin open the chat's workspace, not its tab. `title` is what the
+    // tab is called, when the plugin named it (a member's).
     focus: async ({ terminalId }) => {
-      await adapter.focusTerminal(terminalId);
-      return { ok: true };
+      const member = store2.member(terminalId);
+      const lead = store2.lead(member?.leadTerminalId ?? terminalId);
+      const seen = adapter.agents.get(terminalId);
+      const { shown: shown2, error: error2 } = await adapter.focusTerminal(terminalId, lead?.workspaceId ?? seen?.workspaceListId ?? seen?.workspaceId);
+      return { ok: shown2 !== null, shown: shown2, ...member ? { title: member.title } : {}, ...error2 ? { error: error2 } : {} };
     },
     endSession: async ({ terminalId }) => {
       await endLead(terminalId);

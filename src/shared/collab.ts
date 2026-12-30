@@ -305,7 +305,8 @@ export function normalizeRun(run: Run): Run {
     language: run.language ?? "en",
     planApproval: run.planApproval ?? false,
     leadInboxSeq: run.leadInboxSeq ?? 0,
-    leadMailNotified: run.leadMailNotified ?? run.leadInboxSeq ?? 0,
+    // No notice is on its way when a run is read from disk: one that was when the worker stopped goes out again (#89).
+    leadMailNotified: run.leadInboxSeq ?? 0,
     leadCollectedAt: run.leadCollectedAt ?? "",
     events: Array.isArray(run.events) ? run.events : [],
     batches: Array.isArray(run.batches) ? run.batches : [],

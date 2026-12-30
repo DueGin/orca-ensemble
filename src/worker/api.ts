@@ -482,9 +482,14 @@ export function createApi(deps: ApiDeps) {
     openReport,
     start,
     adopt,
-    focus: async ({ terminalId }: { terminalId: string }) => {
-      await adapter.focusTerminal(terminalId);
-      return { ok: true };
+    // `shown` is "workspace" for a chat: Orca lets a plugin open the chat's workspace, not its tab. `title` is what the
+    // tab is called, when the plugin named it (a member's).
+    focus: async ({ terminalId }: { terminalId: string }): Promise<{ ok: boolean; shown: "agent" | "workspace" | null; title?: string; error?: string }> => {
+      const member = store.member(terminalId);
+      const lead = store.lead(member?.leadTerminalId ?? terminalId);
+      const seen = adapter.agents.get(terminalId);
+      const { shown, error } = await adapter.focusTerminal(terminalId, lead?.workspaceId ?? seen?.workspaceListId ?? seen?.workspaceId);
+      return { ok: shown !== null, shown, ...(member ? { title: member.title } : {}), ...(error ? { error } : {}) };
     },
     endSession: async ({ terminalId }: { terminalId: string }) => {
       await endLead(terminalId);

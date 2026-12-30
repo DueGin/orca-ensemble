@@ -591,6 +591,9 @@ export const STRINGS = {
    "members": "Members",
    "noMembers": "No members started yet.",
    "focus": "Show terminal",
+   "focusChat": "Orca doesn't let a plugin switch to a chat. Its workspace is open: pick “{{name}}” in the tab bar.",
+   "focusChatUnnamed": "Orca doesn't let a plugin switch to a chat. Its workspace is open: pick the chat in the tab bar.",
+   "focusFailed": "Orca could not show it: {{error}}",
    "openReport": "Open full report",
    "runs": "Runs ({{count}})",
    "state": {
@@ -1268,6 +1271,9 @@ export const STRINGS = {
    "members": "成员",
    "noMembers": "还没有启动成员。",
    "focus": "查看终端",
+   "focusChat": "Orca 不支持插件直接切换到聊天标签页。已打开它所在的工作区，请在标签栏里选择“{{name}}”。",
+   "focusChatUnnamed": "Orca 不支持插件直接切换到聊天标签页。已打开它所在的工作区，请在标签栏里选择这个聊天。",
+   "focusFailed": "Orca 无法显示它：{{error}}",
    "openReport": "打开完整报告",
    "runs": "运行（{{count}}）",
    "state": {
@@ -1948,6 +1954,9 @@ export const STRINGS = {
    "members": "成員",
    "noMembers": "還沒有啟動成員。",
    "focus": "檢視終端機",
+   "focusChat": "Orca 不支援外掛直接切換到聊天分頁。已開啟它所在的工作區，請在分頁列選擇「{{name}}」。",
+   "focusChatUnnamed": "Orca 不支援外掛直接切換到聊天分頁。已開啟它所在的工作區，請在分頁列選擇這個聊天。",
+   "focusFailed": "Orca 無法顯示它：{{error}}",
    "openReport": "開啟完整報告",
    "runs": "執行（{{count}}）",
    "state": {

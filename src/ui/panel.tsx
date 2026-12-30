@@ -3,6 +3,7 @@
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppState } from "../shared/views";
+import { FocusNotice } from "./focus";
 import { t } from "./i18n";
 import { Button, Icon, Segmented, Spinner } from "./kit";
 import { call, onChanged, orca } from "./orca";
@@ -126,6 +127,7 @@ function App() {
 
   return (
     <>
+      <FocusNotice />
       {editingOverride ? (
         <OverrideEditor
           baseTeam={editingOverride.baseTeam}

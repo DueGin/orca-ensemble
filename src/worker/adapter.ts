@@ -982,8 +982,21 @@ export class OrcaAdapter {
     return this.agentModels("pi");
   }
 
-  async focusTerminal(terminalId: string): Promise<void> {
-    await this.orca.host.call("terminal.focus", { terminalId }).catch(() => this.runCli(["terminal", "switch", "--terminal", terminalId]).catch(() => undefined));
+  /**
+   * Shows an agent in Orca. Orca's host API and CLI can bring up a terminal, not a chat's tab: for a chat this opens its
+   * workspace, and `shown` says so (#90). Never throws; `shown` is null, with Orca's `error`, when nothing came up.
+   */
+  async focusTerminal(terminalId: string, workspaceId?: string | null): Promise<{ shown: "agent" | "workspace" | null; error?: string }> {
+    const failed = (error: unknown) => ({ shown: null, error: error instanceof Error ? error.message : String(error) });
+    if (isChatHandle(terminalId)) {
+      const workspace = worktreeSelector(workspaceId)?.replace(/^id:/, "");
+      if (!workspace) return { shown: null, error: "the chat's workspace is unknown" };
+      return this.orca.host.call("workspace.open", { workspaceId: workspace }).then(() => ({ shown: "workspace" as const }), failed);
+    }
+    return this.orca.host
+      .call("terminal.focus", { terminalId })
+      .catch(() => this.runCli(["terminal", "switch", "--terminal", terminalId]))
+      .then(() => ({ shown: "agent" as const }), failed);
   }
 
   async closeTerminal(terminalId: string): Promise<void> {

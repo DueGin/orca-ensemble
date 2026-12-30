@@ -5,9 +5,10 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react"
 import { createRoot } from "react-dom/client";
 import { componentsOf } from "../shared/flow";
 import type { RunDetail } from "../shared/views";
+import { FocusNotice, focusAgent } from "./focus";
 import { t } from "./i18n";
 import { AgentAvatar, Badge, Button, Empty, Icon, Spinner, TONE, useNow } from "./kit";
-import { call, orca } from "./orca";
+import { orca } from "./orca";
 import { agoText, componentColor, durationText, EventRow, leadIdOf, liveText, memberTone, overviewOf, pageIcon, pageName, PartyTag, SectionTitle, timeText, tint, useWidth, type ComponentPage } from "./run/common";
 import { useRunDetail } from "./run/data";
 import { FlowDiagram } from "./run/diagram";
@@ -25,10 +26,6 @@ function runIdOf(text: string): string | null {
   } catch {
     return null;
   }
-}
-
-function focusAgent(terminalId: string) {
-  call("focus", { terminalId }).catch((error) => console.warn("[ensemble] focus failed", error));
 }
 
 function App() {
@@ -143,6 +140,7 @@ function Report({ runId }: { runId: string }) {
         ))}
       </nav>
       <ComponentBody run={run} page={current} now={now} wide={width >= 760} onFocusAgent={focusAgent} />
+      <FocusNotice />
     </div>
   );
 }

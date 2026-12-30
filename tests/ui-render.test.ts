@@ -140,3 +140,21 @@ describe("TeamsTab planner pickers (#69)", () => {
     expect(html).toContain('value="gpt-5.5"');
   });
 });
+
+describe("showing an agent from the panel (#90)", () => {
+  const press = async (answer: unknown) => {
+    (window.orca as unknown as { plugin: unknown }).plugin = { request: async () => { if (answer instanceof Error) throw answer; return answer; } };
+    const { focusAgent, FocusNotice } = await import("../src/ui/focus");
+    focusAgent("structured-agent-session-1");
+    await new Promise((done) => setTimeout(done, 0));
+    return renderToString(React.createElement(FocusNotice));
+  };
+
+  it("tells which tab to pick for a chat, says why when nothing came up, and is quiet otherwise", async () => {
+    expect(await press({ ok: true, shown: "workspace", title: "writer 2" })).toContain("pick “writer 2” in the tab bar");
+    expect(await press({ ok: true, shown: "workspace" })).toContain("pick the chat in the tab bar");
+    expect(await press({ ok: false, shown: null, error: "terminal_handle_stale" })).toContain("terminal_handle_stale");
+    expect(await press(new Error("timeout"))).toContain("timeout");
+    expect(await press({ ok: true, shown: "agent" })).toBe("");
+  });
+});
