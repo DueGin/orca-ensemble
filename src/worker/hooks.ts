@@ -67,6 +67,113 @@ export function shellQuote(word: string): string {
   return `'${word.replace(/'/g, `'\\''`)}'`;
 }
 
+/** The shell a launch command is written for, so the one the launch hook reads it in and writes it back for. */
+export type LaunchShell = "posix" | "powershell";
+
+/**
+ * Off Windows a launch command is for a POSIX shell. On Windows Orca types it into the terminal's shell and quotes it
+ * for that shell: PowerShell unless the terminals use Git Bash (POSIX) or cmd. Orca's PowerShell quoting writes a line
+ * break in a prompt as `n, so its command never holds a raw one, while its POSIX quoting keeps them as they are; every
+ * prompt the plugin launches with has one after its marker. (cmd never gets a prompt with a line break on its command
+ * line: Orca types such a prompt after the agent starts, so there is nothing for the hook to rewrite.)
+ */
+export function launchShell(command: string, os: NodeJS.Platform): LaunchShell {
+  return os === "win32" && !/[\r\n]/.test(command) ? "powershell" : "posix";
+}
+
+const PS_SINGLE_QUOTES = "'\u2018\u2019\u201A\u201B";
+const PS_DOUBLE_QUOTES = '"\u201C\u201D\u201E';
+/** What a backtick escape stands for in PowerShell; any other escaped character stands for itself. */
+const PS_ESCAPES: Record<string, string> = { "0": "\0", a: "\x07", b: "\b", e: "\x1b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v" };
+/** The escapes Windows PowerShell 5.1 knows (no `e), for the control characters that have one. */
+const PS_CONTROL_ESCAPES: Record<string, string> = { "\0": "`0", "\x07": "`a", "\b": "`b", "\f": "`f", "\n": "`n", "\r": "`r", "\t": "`t", "\v": "`v" };
+
+/**
+ * Splits a PowerShell command into words as PowerShell reads a native command's arguments: '…' with a quote doubled
+ * (the typographic single quotes count as quotes too), "…" with a quote doubled or a backtick escape, and backtick
+ * escapes outside quotes. Each word keeps its source text, as with `shellTokens`.
+ */
+export function powerShellTokens(command: string): ShellWord[] {
+  const words: ShellWord[] = [];
+  let current = "";
+  let start = -1;
+  let quote: "'" | '"' | null = null;
+  const end = (at: number) => {
+    if (start >= 0) words.push({ value: current, source: command.slice(start, at) });
+    current = "";
+    start = -1;
+  };
+  const escape = (index: number) => {
+    const char = command[index]!;
+    current += PS_ESCAPES[char] ?? char;
+  };
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index]!;
+    const next = command[index + 1];
+    if (quote === "'") {
+      if (!PS_SINGLE_QUOTES.includes(char)) current += char;
+      else if (next !== undefined && PS_SINGLE_QUOTES.includes(next)) current += command[++index];
+      else quote = null;
+    } else if (quote === '"') {
+      if (char === "`" && next !== undefined) escape(++index);
+      else if (!PS_DOUBLE_QUOTES.includes(char)) current += char;
+      else if (next !== undefined && PS_DOUBLE_QUOTES.includes(next)) current += command[++index];
+      else quote = null;
+    } else if (/\s/.test(char)) {
+      end(index);
+    } else {
+      if (start < 0) start = index;
+      if (PS_SINGLE_QUOTES.includes(char)) quote = "'";
+      else if (PS_DOUBLE_QUOTES.includes(char)) quote = '"';
+      else if (char === "`" && next !== undefined) escape(++index);
+      else current += char;
+    }
+  }
+  end(command.length);
+  return words;
+}
+
+/**
+ * Quotes a word for PowerShell as Orca does: '…' with its quotes doubled or, when it holds a control character, "…"
+ * with backtick escapes that Windows PowerShell 5.1 reads, so the command Orca types holds no raw line break (which
+ * strands PowerShell at a `>>` prompt) or tab (which completes).
+ */
+export function powerShellQuote(word: string): string {
+  if (!/[\x00-\x1f\x7f]/.test(word)) return `'${word.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
+  return `"${word.replace(/[`$"\u201C\u201D\u201E\x00-\x1f\x7f]/g, (char) => {
+    if (char === '"') return '""';
+    if (PS_CONTROL_ESCAPES[char]) return PS_CONTROL_ESCAPES[char];
+    return char < " " || char === "\x7f" ? `$([char]${char.charCodeAt(0)})` : `\`${char}`;
+  })}"`;
+}
+
+/**
+ * A PowerShell expression for the argument `word` to `program`, decided when the command runs, as Orca's own
+ * __OrcaEscapeNativeArgs does: Windows PowerShell 5.1 (and PowerShell before 7.3, or with Legacy argument passing) drops
+ * the double quotes inside an argument when it builds a native program's command line. The word goes as it is to a
+ * PowerShell function (Orca's `claude` and `codex` wrappers escape for themselves) and under Standard passing (or
+ * Windows passing to anything but a batch file); to a batch file it is quoted as cmd reads it; otherwise each quote is
+ * written \" with the backslashes before it doubled. Every Windows argument parser reads \" as a quote, Go's (agy's)
+ * included, which reads the "" Orca uses for 5.1 as the end of the quoted part. 5.1 also puts an argument with a space
+ * in quotes without doubling the backslashes that end it, which would escape the closing quote, so those are doubled.
+ */
+export function powerShellNativeArg(program: string, word: string): string {
+  const quoted = powerShellQuote(word);
+  if (!/"|\\$/.test(word)) return quoted;
+  const decide = String.raw`param($c, $a) Set-StrictMode -Off; $g = Get-Command $c -ErrorAction Ignore | Select-Object -First 1; $m = $PSNativeCommandArgumentPassing; $b = "$($g.Source)" -match '\.(bat|cmd)$'; if ($g.CommandType -notin ('Application', 'ExternalScript') -or $m -eq 'Standard' -or ($m -eq 'Windows' -and -not $b)) { $a } elseif ($b) { '"' + (($a -replace '(\\*)"', '$1$1""') -replace '(\\+)\z', '$1$1') + '"' } else { $e = $a -replace '(\\*)"', '$1$1\"'; if ($PSVersionTable.PSVersion.Major -lt 6 -and $e -match '\s') { $e -replace '(\\+)\z', '$1$1' } else { $e } }`;
+  return `$(& {${decide}} ${powerShellQuote(program)} ${quoted})`;
+}
+
+/** A launch command from its words: a word with source text keeps it, every other word is quoted for `shell`. */
+export function launchCommand(tokens: ShellWord[], shell: LaunchShell): string {
+  // PowerShell runs a quoted program only after its `&` call operator.
+  const programAt = shell === "powershell" && tokens[0]?.value === "&" ? 1 : 0;
+  const program = tokens[programAt]?.value ?? "";
+  return tokens
+    .map((token, index) => token.source ?? (index === programAt && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shell === "powershell" ? powerShellNativeArg(program, token.value) : shellQuote(token.value)))
+    .join(" ");
+}
+
 export const LAUNCH_MARKER = /^\[ensemble:(L[0-9A-F]{8})\]\n?/;
 /** `@team [name] [mode]` on the first line of a new agent's first prompt. */
 export const TEAM_DIRECTIVE = /^@team(?:[ \t]+([^\n]*))?(?:\n|$)/i;
@@ -423,9 +530,11 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
   if (os === "win32" && isWslPath(workspaceParts(event.workspaceId).path)) return event;
   const bin = (os === "win32" ? win32 : posix).join(deps.pluginRoot, "bin");
   const env = { ...withBinOnPath(event.env, bin, os), [ENV.socket]: deps.socket, [ENV.bin]: bin, [ENV.node]: deps.nodeBin };
+  // Read and written back in the shell Orca wrote the command for: PowerShell's quoting is not a POSIX shell's.
+  const shell = launchShell(event.command, os);
   let tokens: ShellWord[];
   try {
-    tokens = shellTokens(event.command);
+    tokens = shell === "powershell" ? powerShellTokens(event.command) : shellTokens(event.command);
   } catch {
     return { ...event, env };
   }
@@ -547,7 +656,7 @@ export async function onAgentLaunch(deps: HookDeps, event: { agent: string; work
     deps.store.takeLaunch(marker[1]!);
     markHookHandled(marker[1]!);
   }
-  return { ...event, env, command: next.map((token, index) => token.source ?? (index === 0 && /^[A-Za-z0-9._/-]+$/.test(token.value) ? token.value : shellQuote(token.value))).join(" ") };
+  return { ...event, env, command: launchCommand(next, shell) };
 }
 
 /** A prompt to an agent that starts with `@team` (a native launch whose prompt came after start). */
