@@ -48,7 +48,7 @@ function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states
       { id: "p-9", team: { ...team, name: "Fast pair", candidates: [{ name: "", agent: "codex", model: "gpt-5.5", notes: "" }] }, updatedAt: "" },
       { id: "p-7", team: { ...team, name: "Fast review", mode: "delegation" }, updatedAt: "" },
       { id: "p-5", team: { ...team, name: "web" }, updatedAt: "" },
-    ], settings: { language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" } }),
+    ], settings: { language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "", runTitleInTabs: false } }),
     planTeam: async (input: Record<string, unknown>) => {
       planned.push(input);
       return { terminalId: "term_plan1", file: `.agents/teams/${String(input.name ?? "team")}.team.json` };

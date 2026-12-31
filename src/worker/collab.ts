@@ -5,7 +5,7 @@ import * as z from "zod";
 import {
   addBatch, addHandoff, addPost, addTasks, assignTasks, attachPacket, batchToSummarize, briefText, claimPaths, claimTask, completeTask, confirmsBrief, createRun,
   DEFAULT_TEAM_ROUNDS, excerpt, finishMember, heldTasks, inboxOf, inboxText, leadInbox, markCollected, markHandoffDelivered, markInbox, markPlansNotified, markVerdictsDelivered, MAX_NUDGES,
-  MAX_ROUNDS, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, owedHandoffs, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask,
+  MAX_ROUNDS, MEMBER_POST_KINDS, memberName, memberOf, memberTitle, nextStep, owedHandoffs, pathsOverlap, pendingPlans, rejectTask, releaseClaims, releaseTask, tabName,
   retireMember, retireRole, resolveHandoff, reviewPlan, returnToLead, roundComplete, runFinished, runSummary, startBatch, startRound, submitPlan, summarizeBatch, summarizeSwarm, taskBoardText, taskDetail, taskOf,
   taskReady, TO_ALL, touchMember, undeliveredHandoffs, undeliveredVerdicts, unstaffedRoles, updateMember, updateTasks, upsertMember, wakeMembers, workingMembers, mayTake,
   boardPage, type BoardTask, type Brief, type Handoff, type NewTask, type PendingBrief, type Run, type RunMember, type TaskChange,
@@ -22,7 +22,7 @@ import { chatSessionId, isChatHandle, resolvePiModel, surfaceOf, type Surface } 
 import { LaunchRefused, type LaunchNote, type OrcaAdapter } from "./adapter";
 import { asCaller, type Caller as ShellCaller } from "./caller";
 import { detectOrchestration, Orchestra, resetOrchestrationSupport, type Dispatch } from "./orchestra";
-import { asActor, newLaunchId, type LeadSession, type SessionRole, type Store } from "./store";
+import { asActor, newLaunchId, type LeadSession, type MemberSession, type SessionRole, type Store } from "./store";
 import { claudeTranscript, claudeTurn, isOrcaMail, lastReplyFromScreen, orcaConversation, ownerWords, typedAfter, userMessagesAfter } from "./transcripts";
 
 const BOARD_LIMIT = 24_000;
@@ -76,11 +76,15 @@ let store: Store = null as unknown as Store;
 /** Reads a team for a lead: its team file again (edits apply), a preset, or the copy taken when the session started. */
 let readTeamRef: (lead: LeadSession) => Promise<{ team: Team; source: string }> = async (lead) => ({ team: lead.team, source: "the session's copy" });
 
+/** The plugin's setting: whether a member's tab also names its run (#92). */
+let runTitleInTabsRef: () => Promise<boolean> = async () => false;
+
 /** Orca's own orchestration: one Run per team run, every member a supervised dispatch of it. */
 let orchestra: Orchestra | null = null;
 
-export function initCollaboration(adapter: OrcaAdapter, runs: Store, readTeam: typeof readTeamRef, teamBin = "agent-team", teamShim: string | null = null): void {
+export function initCollaboration(adapter: OrcaAdapter, runs: Store, readTeam: typeof readTeamRef, teamBin = "agent-team", teamShim: string | null = null, runTitleInTabs: () => Promise<boolean> = async () => false): void {
   adapterRef = adapter;
+  runTitleInTabsRef = runTitleInTabs;
   store = runs;
   readTeamRef = readTeam;
   orchestra = new Orchestra(adapter, (leadId) => store.lead(leadId)?.terminalId ?? null);
@@ -279,6 +283,19 @@ async function reusableMember(leadId: string, spec: MemberSpec): Promise<string 
   return busy ? "busy" : null;
 }
 
+/** What the tab of a lead's member is called for the work it gets now. */
+async function memberTab(leadId: string, title: string): Promise<string> {
+  return tabName(title, (await runTitleInTabsRef().catch(() => false)) ? store.leadRun(leadId, true) : undefined);
+}
+
+/** Names a reused member's tab after the run it now works in, when that changes its name. */
+async function renameReused(leadId: string, member: MemberSession): Promise<void> {
+  const tab = await memberTab(leadId, member.title);
+  if (tab === (member.tabName ?? member.title)) return;
+  await store.patchMember(member.terminalId, { tabName: tab === member.title ? undefined : tab });
+  void orca().rename(member.terminalId, tab);
+}
+
 /**
  * Continues the role's idle member with the prompt, or starts one in the lead's workspace, as a chat or in a terminal.
  * Orca's own launch takes the model; where it refuses one for an agent (pi before 1.4.261), the agent is started in a
@@ -294,6 +311,8 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
     const sent = await sendMember(existing, prompt);
     if (sent) {
       seenWorking.delete(existing);
+      const reused = store.member(existing);
+      if (reused) await renameReused(leadId, reused);
       return { agentId: existing, title: store.member(existing)?.title ?? spec.name, continued: true, surface: store.member(existing)?.surface ?? "terminal", note: null };
     }
     // Still there: it is busy or won't take input, and says so. Gone (its terminal was closed since): a new member
@@ -304,11 +323,12 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   const P = promptsFor(lang);
   // Named after its role; a lead's second member of a role (a retired one's successor) gets a number.
   const title = memberTitle(spec.name, store.members().filter((entry) => entry.leadTerminalId === leadId).map((entry) => entry.title));
+  const tab = await memberTab(leadId, title);
   const launchId = newLaunchId();
   const systemPrompt = P.memberSystemPrompt(ctx.team, spec);
   const wanted = surfaceOf(spec);
   const model = spec.model && spec.agent === "pi" ? await resolveModel(spec.model) : spec.model;
-  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, surface: wanted, title };
+  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, surface: wanted, title, ...(tab === title ? {} : { tabName: tab }) };
   const terminalBody = spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt);
   await store.addLaunch({ id: launchId, kind: "member", prompt: terminalBody, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
   // The marker lets the launch hook tie this launch to its terminal; agents without a system prompt get the
@@ -336,7 +356,7 @@ async function dispatch(ctx: LeadContext, leadId: string, spec: MemberSpec, prom
   // A chat has no launch hook to take the launch's record.
   if (ran === "chat") await store.dropLaunch(launchId);
   if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
-  void orca().rename(terminalId, title);
+  void orca().rename(terminalId, tab);
   seenWorking.delete(terminalId);
   return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
 }

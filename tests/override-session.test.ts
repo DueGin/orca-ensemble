@@ -94,6 +94,7 @@ const makeAppState = (overrides: Partial<AppState> = {}): AppState =>
       defaultTeam: "",
       plannerAgent: "claude",
       plannerModel: "",
+      runTitleInTabs: false,
     },
     locale: "zh-CN",
     pluginReady: { cli: true, problems: [] },

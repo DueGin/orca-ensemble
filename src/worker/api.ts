@@ -517,7 +517,7 @@ export function createApi(deps: ApiDeps) {
       const lead = store.lead(member?.leadTerminalId ?? terminalId);
       const seen = adapter.agents.get(terminalId);
       const { shown, error } = await adapter.focusTerminal(terminalId, lead?.workspaceId ?? seen?.workspaceListId ?? seen?.workspaceId);
-      return { ok: shown !== null, shown, ...(member ? { title: member.title } : {}), ...(error ? { error } : {}) };
+      return { ok: shown !== null, shown, ...(member ? { title: member.tabName ?? member.title } : {}), ...(error ? { error } : {}) };
     },
     endSession: async ({ terminalId }: { terminalId: string }) => {
       await endLead(terminalId);

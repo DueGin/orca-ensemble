@@ -129,7 +129,7 @@ describe("TeamsTab planner pickers (#69)", () => {
       planners: [],
       projects: [],
       presets: [],
-      settings: { language: "auto", directive: true, defaultTeam: "", plannerAgent: "codex", plannerModel: "gpt-5.5" },
+      settings: { language: "auto", directive: true, defaultTeam: "", plannerAgent: "codex", plannerModel: "gpt-5.5", runTitleInTabs: false },
       locale: "en-US",
       pluginReady: { cli: true, problems: [] },
     } as unknown as AppState;

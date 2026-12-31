@@ -157,6 +157,13 @@
         "type": "string",
         "default": "",
         "placeholder": "sonnet"
+      },
+      {
+        "key": "runTitleInTabs",
+        "title": "Run title in member tab names",
+        "description": "Names a member's chat or terminal after its run and its role, such as \"Add retry logic · tester\", so the tabs of several runs can be told apart. Off: the role only.",
+        "type": "boolean",
+        "default": false
       }
     ]
   },
