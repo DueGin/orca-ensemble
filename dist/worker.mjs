@@ -389,6 +389,11 @@ function memberTitle(role, taken = []) {
   while (used.has(`${name2} ${n}`.toLowerCase())) n += 1;
   return `${name2} ${n}`;
 }
+var TAB_RUN_TITLE = 24;
+function tabName(title, run) {
+  const runTitle = run && run.title !== run.id ? excerpt(run.title.replace(/\s+/g, " "), TAB_RUN_TITLE) : "";
+  return runTitle ? `${runTitle} · ${title}` : title;
+}
 function createRun(input) {
   const rounds = input.mode === "team" ? Math.min(MAX_ROUNDS, Math.max(1, input.rounds ?? DEFAULT_TEAM_ROUNDS)) : 1;
   return {
@@ -10721,6 +10726,12 @@ var Store = class {
       index.members[member.terminalId] = member;
     });
   }
+  patchMember(terminalId, patch) {
+    return this.updateIndex((index) => {
+      const member = index.members[terminalId];
+      if (member) index.members[terminalId] = { ...member, ...patch };
+    });
+  }
   addLaunch(launch) {
     return this.updateIndex((index) => {
       index.launches[launch.id] = launch;
@@ -10961,9 +10972,11 @@ var adapterRef = null;
 var orca = () => adapterRef;
 var store = null;
 var readTeamRef = async (lead) => ({ team: lead.team, source: "the session's copy" });
+var runTitleInTabsRef = async () => false;
 var orchestra = null;
-function initCollaboration(adapter, runs, readTeam, teamBin = "agent-team", teamShim = null) {
+function initCollaboration(adapter, runs, readTeam, teamBin = "agent-team", teamShim = null, runTitleInTabs = async () => false) {
   adapterRef = adapter;
+  runTitleInTabsRef = runTitleInTabs;
   store = runs;
   readTeamRef = readTeam;
   orchestra = new Orchestra(adapter, (leadId) => store.lead(leadId)?.terminalId ?? null);
@@ -11085,6 +11098,15 @@ async function reusableMember(leadId, spec) {
   }
   return busy2 ? "busy" : null;
 }
+async function memberTab(leadId, title) {
+  return tabName(title, await runTitleInTabsRef().catch(() => false) ? store.leadRun(leadId, true) : void 0);
+}
+async function renameReused(leadId, member) {
+  const tab = await memberTab(leadId, member.title);
+  if (tab === (member.tabName ?? member.title)) return;
+  await store.patchMember(member.terminalId, { tabName: tab === member.title ? void 0 : tab });
+  void orca().rename(member.terminalId, tab);
+}
 async function dispatch(ctx, leadId, spec, prompt, lang) {
   const existing = await reusableMember(leadId, spec);
   if (store.lead(leadId)?.endedAt) throw new Error("This team session has ended.");
@@ -11093,6 +11115,8 @@ async function dispatch(ctx, leadId, spec, prompt, lang) {
     const sent = await sendMember(existing, prompt);
     if (sent) {
       seenWorking.delete(existing);
+      const reused = store.member(existing);
+      if (reused) await renameReused(leadId, reused);
       return { agentId: existing, title: store.member(existing)?.title ?? spec.name, continued: true, surface: store.member(existing)?.surface ?? "terminal", note: null };
     }
     if (await orca().terminalAlive(existing)) throw new Error(inLanguage(lang, `Could not hand the task to ${spec.name}: it didn't take the input (it may be busy); try again shortly.`, `无法把任务交给 ${spec.name}：它没有接收输入（可能正在忙），请稍后再试。`, `無法把任務交給 ${spec.name}：它沒有接收輸入（可能正在忙），請稍後再試。`));
@@ -11100,11 +11124,12 @@ async function dispatch(ctx, leadId, spec, prompt, lang) {
   }
   const P = promptsFor(lang);
   const title = memberTitle(spec.name, store.members().filter((entry) => entry.leadTerminalId === leadId).map((entry) => entry.title));
+  const tab = await memberTab(leadId, title);
   const launchId = newLaunchId();
   const systemPrompt = P.memberSystemPrompt(ctx.team, spec);
   const wanted = surfaceOf(spec);
   const model = spec.model && spec.agent === "pi" ? await resolveModel(spec.model) : spec.model;
-  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, surface: wanted, title };
+  const member = { leadTerminalId: leadId, role: spec.name, agent: spec.agent, model: spec.model, effort: spec.effort, openCodeAgent: spec.openCodeAgent, surface: wanted, title, ...tab === title ? {} : { tabName: tab } };
   const terminalBody = spec.agent === "claude" ? prompt : P.memberStartPrompt(ctx.team, spec, prompt);
   await store.addLaunch({ id: launchId, kind: "member", prompt: terminalBody, systemPrompt, member, model, effort: spec.effort, createdAt: now() });
   const forTerminal = `[ensemble:${launchId}]
@@ -11130,7 +11155,7 @@ ${P.memberStartPrompt(ctx.team, spec, prompt)}`;
   const ran = started.surface;
   if (ran === "chat") await store.dropLaunch(launchId);
   if (!store.member(terminalId)) await store.setMember({ terminalId, ...member, surface: ran, createdAt: now() });
-  void orca().rename(terminalId, title);
+  void orca().rename(terminalId, tab);
   seenWorking.delete(terminalId);
   return { agentId: terminalId, title, continued: false, surface: ran, note: notes.join(" ") || null };
 }
@@ -13324,9 +13349,9 @@ function pendingView(lead) {
   };
 }
 var sourceText2 = (lead) => lead.source.kind === "file" ? lead.source.file : lead.source.kind === "preset" ? "preset" : "inline";
-async function leadView(deps, lead, options = {}) {
+async function leadView(deps, lead) {
   const { team, source } = await teamOfLead(deps.adapter.orca, lead);
-  const run = options.light && lead.endedAt ? void 0 : deps.store.leadRun(lead.terminalId, false);
+  const run = deps.store.leadRun(lead.terminalId, false);
   const state = lead.endedAt ? "ended" : deps.live(lead.terminalId) ?? "unknown";
   const name2 = baseName(lead.path);
   return {
@@ -13349,7 +13374,27 @@ async function leadView(deps, lead, options = {}) {
     members: deps.store.members().filter((member) => member.leadTerminalId === lead.terminalId).map((member) => ({ terminalId: member.terminalId, role: member.role, title: member.title, agent: member.agent, model: member.model, state: deps.live(member.terminalId) ?? "unknown" })),
     pendingBrief: pendingView(lead),
     run: run ? runView(run, (agentId) => deps.store.member(agentId)) : null,
+    latestRun: run ? { id: run.id, status: run.status, updatedAt: run.updatedAt } : null,
     runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length
+  };
+}
+var STATE_BYTES = 768 * 1024;
+var jsonBytes = (value) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+function leadRow(view) {
+  const { lead, preset } = view.team;
+  return { ...view, team: { lead, preset }, run: view.run?.status === "active" ? view.run : null };
+}
+function fitState(state) {
+  let room = STATE_BYTES - jsonBytes({ ...state, leads: state.leads.map((lead) => ({ ...lead, run: null })) });
+  return {
+    ...state,
+    leads: state.leads.map((lead) => {
+      if (!lead.run) return lead;
+      const size = jsonBytes(lead.run);
+      if (size > room) return { ...lead, run: null };
+      room -= size;
+      return lead;
+    })
   };
 }
 async function runReportFile(lead, runId) {
@@ -13421,10 +13466,10 @@ function createApi(deps) {
     const focusedProject = projectList.find((project) => project.id === focusedRow?.projectId) ?? projectList.find((project) => focusedPath === project.path);
     const agents = focusedId ? await adapter.listAgents(focusedId) : [];
     for (const row of agents) if (row.terminalId && !adapter.agents.has(row.terminalId)) adapter.agents.set(row.terminalId, { ...row, terminalId: row.terminalId, workspaceId: focusedId, at: Date.now() });
-    const leads = await Promise.all(store2.leads().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40).map((lead) => leadView({ ...deps, live: liveState }, lead, { light: true })));
+    const leads = await Promise.all(store2.leads().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40).map(async (lead) => leadRow(await leadView({ ...deps, live: liveState }, lead))));
     const inFocus = (lead) => focusedPath ? lead.path === focusedPath : false;
     leads.sort((a, b) => Number(inFocus(b)) - Number(inFocus(a)) || Number(a.ended) - Number(b.ended) || b.createdAt.localeCompare(a.createdAt));
-    return {
+    return fitState({
       focused: context ? {
         workspaceId: focusedId,
         name: context.displayName,
@@ -13444,7 +13489,7 @@ function createApi(deps) {
       settings,
       locale: deps.locale(),
       pluginReady: { cli: adapter.cliPath !== null, problems: deps.problems() }
-    };
+    });
   }
   async function startLead(input) {
     const lead = input.team.lead;
@@ -13665,7 +13710,7 @@ ${prompt}`, focus: false });
       const lead = store2.lead(member?.leadTerminalId ?? terminalId);
       const seen = adapter.agents.get(terminalId);
       const { shown: shown2, error: error2 } = await adapter.focusTerminal(terminalId, lead?.workspaceId ?? seen?.workspaceListId ?? seen?.workspaceId);
-      return { ok: shown2 !== null, shown: shown2, ...member ? { title: member.title } : {}, ...error2 ? { error: error2 } : {} };
+      return { ok: shown2 !== null, shown: shown2, ...member ? { title: member.tabName ?? member.title } : {}, ...error2 ? { error: error2 } : {} };
     },
     endSession: async ({ terminalId }) => {
       await endLead(terminalId);
@@ -13899,6 +13944,7 @@ async function handleClient(request, deps) {
   const { words, flags } = parseArgs(request.input);
   const leads = async () => (await api.state()).leads;
   const lead = async (given) => pickLead(await leads(), given);
+  const full = async (row) => await api.session({ terminalId: row.terminalId }).catch(() => null) ?? row;
   const waitFor = async (terminalId, seconds) => {
     const deadline = now2() + seconds * 1e3;
     const started = now2();
@@ -13964,7 +14010,7 @@ async function handleClient(request, deps) {
     case "sessions": {
       const list = await leads();
       const shown2 = flags.all ? list : list.filter((entry) => !entry.ended);
-      const views = await Promise.all(shown2.map((entry) => entry.run || !entry.ended || !entry.runCount ? entry : api.session({ terminalId: entry.terminalId }).then((view) => view ?? entry).catch(() => entry)));
+      const views = await Promise.all(shown2.map(full));
       return ok2(views.length ? views.flatMap(sessionLines) : ["No team sessions. Start one with `orca-ensemble start <path> <request>`."], { sessions: views });
     }
     case "start": {
@@ -14053,7 +14099,7 @@ async function handleClient(request, deps) {
     case "status": {
       const found = await lead(words[0]);
       if (typeof found === "string") return fail2(found);
-      const view = found.run ? found : await api.session({ terminalId: found.terminalId }).catch(() => null) ?? found;
+      const view = await full(found);
       const reply = await deps.lastReply(found.terminalId).catch(() => null);
       return ok2(statusLines(view, reply), { session: view, lastReply: reply });
     }
@@ -14092,8 +14138,7 @@ async function handleClient(request, deps) {
       const given = words[0];
       const list = await leads();
       const found = given ? pickLead(list, given) : pickLead(list, void 0);
-      const full = typeof found === "string" || found.run ? null : await api.session({ terminalId: found.terminalId }).catch(() => null);
-      const runId = typeof found === "string" ? given : found.run?.id ?? full?.run?.id;
+      const runId = typeof found === "string" ? given : found.latestRun?.id;
       if (!runId) return fail2(typeof found === "string" ? found : "That session has no run yet.");
       const run = await api.runDetail({ runId });
       if (!run) return fail2(typeof found === "string" ? found : `No run ${runId}.`);
@@ -14370,7 +14415,7 @@ async function activate(orca2) {
       orca2.log(`installing agent-team in ~/.local/bin: ${String(error2)}`);
     }
   }
-  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), teamBin, teamShim);
+  initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), teamBin, teamShim, async () => (await settings()).runTitleInTabs);
   const problems = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
   const settings = async () => {
@@ -14381,7 +14426,8 @@ async function activate(orca2) {
       directive: read.nativeDirective !== false,
       defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "",
       plannerAgent: typeof read.plannerAgent === "string" ? read.plannerAgent : "",
-      plannerModel: typeof read.plannerModel === "string" ? read.plannerModel : ""
+      plannerModel: typeof read.plannerModel === "string" ? read.plannerModel : "",
+      runTitleInTabs: read.runTitleInTabs === true
     };
   };
   const api = createApi({ adapter, store: store2, settings, locale: () => locale, problems: () => problems });
