@@ -8,7 +8,7 @@ import { promptsFor } from "../shared/prompts";
 import { plannerPrompt } from "../shared/planner";
 import { teamFileName, TEAMS_DIR } from "../shared/team";
 import { blankTeam, checkTeam, newPresetId, teamTitle, type Preset, type Team } from "../shared/team";
-import type { AppState, LeadView, PendingBriefView, ProjectView, RunDetail, RunView, StartInput } from "../shared/views";
+import type { AppState, LeadRow, LeadView, PendingBriefView, ProjectView, RunDetail, RunView, StartInput } from "../shared/views";
 import type { OrcaAdapter } from "./adapter";
 import { surfaceOf, type Surface } from "../shared/agents";
 import { LaunchRefused, type LaunchNote } from "./adapter";
@@ -105,13 +105,10 @@ function pendingView(lead: LeadSession): PendingBriefView | null {
 
 const sourceText = (lead: LeadSession) => (lead.source.kind === "file" ? lead.source.file : lead.source.kind === "preset" ? "preset" : "inline");
 
-/**
- * A lead session as the panel lists it. `light` leaves an ended lead's run out: `state()` lists up to 40 leads and a
- * run is tens of KB, which grew the reply past Orca's 1 MB cap (#58). The run comes with `session` when it is opened.
- */
-async function leadView(deps: ApiDeps & { live: (terminalId: string) => string | null }, lead: LeadSession, options: { light?: boolean } = {}): Promise<LeadView> {
+/** A lead session in full: its team, and its latest run whatever its state. */
+async function leadView(deps: ApiDeps & { live: (terminalId: string) => string | null }, lead: LeadSession): Promise<LeadView> {
   const { team, source } = await teamOfLead(deps.adapter.orca, lead);
-  const run = options.light && lead.endedAt ? undefined : deps.store.leadRun(lead.terminalId, false);
+  const run = deps.store.leadRun(lead.terminalId, false);
   const state = (lead.endedAt ? "ended" : deps.live(lead.terminalId) ?? "unknown") as LeadView["state"];
   const name = baseName(lead.path);
   return {
@@ -134,7 +131,38 @@ async function leadView(deps: ApiDeps & { live: (terminalId: string) => string |
     members: deps.store.members().filter((member) => member.leadTerminalId === lead.terminalId).map((member) => ({ terminalId: member.terminalId, role: member.role, title: member.title, agent: member.agent, model: member.model, state: deps.live(member.terminalId) ?? "unknown" })),
     pendingBrief: pendingView(lead),
     run: run ? runView(run, (agentId) => deps.store.member(agentId)) : null,
+    latestRun: run ? { id: run.id, status: run.status, updatedAt: run.updatedAt } : null,
     runCount: deps.store.allRuns().filter((entry) => entry.leadAgentId === lead.terminalId).length,
+  };
+}
+
+/** What `state()` may weigh as JSON: Orca refuses a reply over 1 MiB, so this leaves room for what changes around it. */
+const STATE_BYTES = 768 * 1024;
+
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+
+/** A lead as `state()` lists it: without its finished run, and without the team's roles and instructions. */
+function leadRow(view: LeadView): LeadRow {
+  const { lead, preset } = view.team;
+  return { ...view, team: { lead, preset }, run: view.run?.status === "active" ? view.run : null };
+}
+
+/**
+ * Keeps the reply under STATE_BYTES (#58): a run is tens of KB, and nothing bounds how many are active. Runs stay in the
+ * order the leads are listed (the focused workspace's first, then the newest) while they fit; the panel reads the
+ * others with `session` when their session is opened.
+ */
+function fitState(state: AppState): AppState {
+  let room = STATE_BYTES - jsonBytes({ ...state, leads: state.leads.map((lead) => ({ ...lead, run: null })) });
+  return {
+    ...state,
+    leads: state.leads.map((lead) => {
+      if (!lead.run) return lead;
+      const size = jsonBytes(lead.run);
+      if (size > room) return { ...lead, run: null };
+      room -= size;
+      return lead;
+    }),
   };
 }
 
@@ -217,10 +245,10 @@ export function createApi(deps: ApiDeps) {
     const focusedProject = projectList.find((project) => project.id === focusedRow?.projectId) ?? projectList.find((project) => focusedPath === project.path);
     const agents = focusedId ? await adapter.listAgents(focusedId) : [];
     for (const row of agents) if (row.terminalId && !adapter.agents.has(row.terminalId)) adapter.agents.set(row.terminalId, { ...row, terminalId: row.terminalId, workspaceId: focusedId, at: Date.now() });
-    const leads = await Promise.all(store.leads().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40).map((lead) => leadView({ ...deps, live: liveState }, lead, { light: true })));
-    const inFocus = (lead: LeadView) => (focusedPath ? lead.path === focusedPath : false);
+    const leads = await Promise.all(store.leads().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 40).map(async (lead) => leadRow(await leadView({ ...deps, live: liveState }, lead))));
+    const inFocus = (lead: LeadRow) => (focusedPath ? lead.path === focusedPath : false);
     leads.sort((a, b) => Number(inFocus(b)) - Number(inFocus(a)) || Number(a.ended) - Number(b.ended) || b.createdAt.localeCompare(a.createdAt));
-    return {
+    return fitState({
       focused: context ? {
         workspaceId: focusedId,
         name: context.displayName,
@@ -240,7 +268,7 @@ export function createApi(deps: ApiDeps) {
       settings,
       locale: deps.locale(),
       pluginReady: { cli: adapter.cliPath !== null, problems: deps.problems() },
-    };
+    });
   }
 
   /**
@@ -489,7 +517,7 @@ export function createApi(deps: ApiDeps) {
       const lead = store.lead(member?.leadTerminalId ?? terminalId);
       const seen = adapter.agents.get(terminalId);
       const { shown, error } = await adapter.focusTerminal(terminalId, lead?.workspaceId ?? seen?.workspaceListId ?? seen?.workspaceId);
-      return { ok: shown !== null, shown, ...(member ? { title: member.title } : {}), ...(error ? { error } : {}) };
+      return { ok: shown !== null, shown, ...(member ? { title: member.tabName ?? member.title } : {}), ...(error ? { error } : {}) };
     },
     endSession: async ({ terminalId }: { terminalId: string }) => {
       await endLead(terminalId);

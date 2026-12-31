@@ -257,6 +257,15 @@ export function memberTitle(role: string, taken: readonly string[] = []): string
   return `${name} ${n}`;
 }
 
+/** How much of a run's title a member's tab shows, so the member's own name stays in sight in a narrow tab. */
+const TAB_RUN_TITLE = 24;
+
+/** What a member's tab is called: its title, after its run's when there is one (`Add retry logic · tester`). */
+export function tabName(title: string, run?: { id: string; title: string }): string {
+  const runTitle = run && run.title !== run.id ? excerpt(run.title.replace(/\s+/g, " "), TAB_RUN_TITLE) : "";
+  return runTitle ? `${runTitle} · ${title}` : title;
+}
+
 export function createRun(input: { id: string; leadAgentId: string; workspaceId: string; mode: CollabMode; title: string; reason?: string; rounds?: number; brief?: Brief | null; planApproval?: boolean; language?: PromptLanguage; now: string }): Run {
   const rounds = input.mode === "team" ? Math.min(MAX_ROUNDS, Math.max(1, input.rounds ?? DEFAULT_TEAM_ROUNDS)) : 1;
   return {

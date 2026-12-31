@@ -59,7 +59,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       orca.log(`installing agent-team in ~/.local/bin: ${String(error)}`);
     }
   }
-  initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), teamBin, teamShim);
+  initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), teamBin, teamShim, async () => (await settings()).runTitleInTabs);
   const problems: string[] = [];
   if (!adapter.cliPath) problems.push("The orca CLI was not found (it is neither beside Orca nor named by ORCA_CLI_COMMAND, ORCA_CLI_BIN_DIR or PATH), so members can't be started or messaged in the background.");
 
@@ -72,6 +72,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       defaultTeam: typeof read.defaultTeam === "string" ? read.defaultTeam : "",
       plannerAgent: typeof read.plannerAgent === "string" ? read.plannerAgent : "",
       plannerModel: typeof read.plannerModel === "string" ? read.plannerModel : "",
+      runTitleInTabs: read.runTitleInTabs === true,
     };
   };
 

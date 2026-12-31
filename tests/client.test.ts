@@ -25,6 +25,7 @@ const lead = (over: Partial<LeadView> = {}): LeadView => ({
   members: [],
   pendingBrief: null,
   run: null,
+  latestRun: null,
   runCount: 0,
   ...over,
 });
@@ -47,7 +48,7 @@ function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states
       { id: "p-9", team: { ...team, name: "Fast pair", candidates: [{ name: "", agent: "codex", model: "gpt-5.5", notes: "" }] }, updatedAt: "" },
       { id: "p-7", team: { ...team, name: "Fast review", mode: "delegation" }, updatedAt: "" },
       { id: "p-5", team: { ...team, name: "web" }, updatedAt: "" },
-    ], settings: { language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" } }),
+    ], settings: { language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "", runTitleInTabs: false } }),
     planTeam: async (input: Record<string, unknown>) => {
       planned.push(input);
       return { terminalId: "term_plan1", file: `.agents/teams/${String(input.name ?? "team")}.team.json` };
@@ -262,13 +263,20 @@ describe("talking to a session", () => {
 
   it("reads an ended session's finished run through session, since the state listing leaves it out (#58)", async () => {
     const finished = { id: "R00000001", title: "Done", mode: "team", status: "closed", round: 1, rounds: 1 } as LeadView["run"];
-    const ended = lead({ ended: true, run: null, runCount: 1 });
+    const ended = lead({ ended: true, run: null, latestRun: { id: "R00000001", status: "closed", updatedAt: "2026-11-30T00:00:00Z" }, runCount: 1 });
     const { run } = harness({ leads: [ended], session: () => ({ ...ended, run: finished }), members: [[]] });
     expect((await run("status", "term_abc123")).text).toContain("run R00000001: Done");
     const report = await run("report", "term_abc123");
     expect(report.isError).toBe(false);
     expect(report.text).toContain("Run R1: Run");
     expect((await run("sessions", "--all")).text).toContain("run R00000001: Done");
+  });
+
+  it("names an open session's closed run too, not \"no run yet\" (#58)", async () => {
+    const finished = { id: "R00000001", title: "Done", mode: "team", status: "closed", round: 1, rounds: 1 } as LeadView["run"];
+    const open = lead({ run: null, latestRun: { id: "R00000001", status: "closed", updatedAt: "2026-11-30T00:00:00Z" }, runCount: 1 });
+    const { run } = harness({ leads: [open], session: () => ({ ...open, run: finished }) });
+    expect((await run("sessions")).text).toContain("run R00000001: Done");
   });
 });
 

@@ -67,6 +67,7 @@ Everything the team does is recorded as a **data flow**: who wrote into which pa
   ```
 
   and it becomes the lead of the team `web` (a team file or preset name; optional when the project has one team), in the given mode (optional). Turn it off in Settings → Plugins → Ensemble.
+- **Tab names**: a member's chat or terminal is named after its role. With several runs going, turn on "Run title in member tab names" in Settings → Plugins → Ensemble to get `Add retry logic · tester`.
 - **Status bar**: active runs, working members and briefs waiting for you; click to open the latest run report.
 - **Chinese or English**: set per team (or follow Orca's language): the plugin's instructions to the agents, their replies, briefs and board posts, and the plugin's own UI.
 
@@ -224,6 +225,7 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
   ```
 
   它就会成为团队 `web`（团队文件或预设的名字；项目里只有一个团队时可省略）的协调器，模式可选。可在 设置 → 插件 → Ensemble 里关闭。
+- **标签页名称**：成员的聊天或终端默认以角色命名。同时有多个运行时，可在 设置 → 插件 → Ensemble 里打开 “Run title in member tab names”，名称会变成 `Add retry logic · tester` 这样。
 - **状态栏**：进行中的运行、工作中的成员、等你确认的简报；点击打开最新的运行报告。
 - **中文或英文**：按团队设置（或跟随 Orca 的界面语言），影响插件给智能体的指令、它们的回复、简报和黑板帖子，以及插件自己的界面。
 

@@ -83,8 +83,16 @@ export interface LeadView {
   members: { terminalId: string; role: string; title: string; agent: string; model?: string; state: string }[];
   pendingBrief: PendingBriefView | null;
   run: RunView | null;
+  /** Which run `run` is, also where the state listing left `run` out: `session` returns it. */
+  latestRun: { id: string; status: "active" | "closed"; updatedAt: string } | null;
   runCount: number;
 }
+
+/**
+ * A lead session as `state` lists it, small enough for up to 40 of them in one reply: of the team only what the panel
+ * shows, and `run` only while it is active and the reply has room for it.
+ */
+export type LeadRow = Omit<LeadView, "team"> & { team: Pick<Team, "lead" | "preset"> };
 
 export interface ProjectView {
   id: string;
@@ -106,12 +114,12 @@ export interface WorkspaceAgentView {
 export interface AppState {
   /** The focused workspace, with its agents. */
   focused: { workspaceId: string | null; name: string; branch: string; path: string | null; hostId: string | null; projectId: string | null; projectPath: string | null; projectName: string | null; projectKind: "git" | "folder" | null; agents: WorkspaceAgentView[] } | null;
-  leads: LeadView[];
+  leads: LeadRow[];
   /** Planner agents writing team files in the focused checkout, newest first. */
   planners: { terminalId: string; file: string; goal: string; status: "planning" | "done" | "failed"; errors: string[]; startedAt: string }[];
   projects: ProjectView[];
   presets: Preset[];
-  settings: { language: "auto" | PromptLanguage; directive: boolean; defaultTeam: string; plannerAgent: string; plannerModel: string };
+  settings: { language: "auto" | PromptLanguage; directive: boolean; defaultTeam: string; plannerAgent: string; plannerModel: string; runTitleInTabs: boolean };
   locale: string;
   pluginReady: { cli: boolean; problems: string[] };
 }

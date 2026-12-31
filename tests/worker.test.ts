@@ -11,7 +11,7 @@ import { LAUNCH_MARKER, onAgentLaunch, onAgentPrompt, OPENCODE_HOOK_BUDGET_MS, p
 import { detectOrchestration, Orchestra, resetOrchestrationSupport } from "../src/worker/orchestra";
 import { MEMBER_LAUNCH_TTL_MS, Store, type LeadSession } from "../src/worker/store";
 import { lastReplyFromScreen, typedAfter } from "../src/worker/transcripts";
-import { addHandoff, addTasks, claimTask, createRun, finishMember, MAX_REMINDERS, openHandoffs, undeliveredHandoffs, updateMember, upsertMember, type Run } from "../src/shared/collab";
+import { addHandoff, addTasks, claimTask, createRun, finishMember, MAX_REMINDERS, openHandoffs, tabName, undeliveredHandoffs, updateMember, upsertMember, type Run } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
 
 const worker: OrcaWorker = {
@@ -171,6 +171,69 @@ beforeEach(async () => {
   store = new Store(join(root, ".data"));
   await store.load();
   initCollaboration(fake, store, async (session) => ({ team: session.team, source: "the test team" }), "/plugins/ensemble/bin/agent-team");
+});
+
+describe("the run's title in member tab names (#92)", () => {
+  /** Starts with the setting as `on.value`; `names` lists each rename Orca was asked for. */
+  const named = (on: { value: boolean }) => {
+    const renames: string[][] = [];
+    class NamingOrca extends PlainOrca {
+      override async runCli<T>(args: string[]): Promise<T> {
+        if (verb(args) === "terminal rename") renames.push(args);
+        return super.runCli<T>(args);
+      }
+    }
+    const orca = new NamingOrca();
+    initCollaboration(orca, store, async (session) => ({ team: session.team, source: "the test team" }), "/plugins/ensemble/bin/agent-team", null, async () => on.value);
+    return { orca, names: () => renames.map((args) => [args[args.indexOf("--terminal") + 1], args[args.indexOf("--title") + 1]]) };
+  };
+  const finish = async (orca: FakeOrca, terminalId: string) => {
+    // An idle lead takes the member's result at once.
+    orca.agents.set("lead1", { terminalId: "lead1", title: null, agent: "claude", state: "done", stateStartedAt: Date.now(), workspaceId: "w", at: Date.now() });
+    await shim(terminalId, "report", { result: "done" });
+    orca.idle(terminalId);
+  };
+  const delegate = (title: string) => shim("lead1", "delegate", { tasks: [{ role: "writer", task: "Write it" }], title });
+
+  it("names a member after its role while the setting is off", async () => {
+    const { orca, names } = named({ value: false });
+    await store.setLead(lead("delegation"));
+    await delegate("Add retry logic");
+    await finish(orca, "term_m1");
+    expect((await delegate("Fix the login page")).text).toContain("continued");
+    expect(names()).toEqual([["term_m1", "writer"]]);
+  });
+
+  it("puts the run's title first, renames a reused member for new work, and leaves its title in the run alone", async () => {
+    const on = { value: true };
+    const { orca, names } = named(on);
+    await store.setLead(lead("delegation"));
+    await delegate("Add retry logic");
+    expect(names()).toEqual([["term_m1", "Add retry logic · writer"]]);
+    expect(store.member("term_m1")).toMatchObject({ title: "writer", tabName: "Add retry logic · writer" });
+    expect(store.leadRun("lead1", true)!.members.map((member) => member.title)).toEqual(["writer"]);
+
+    await finish(orca, "term_m1");
+    expect((await delegate("Fix the login page")).text).toContain("continued");
+    expect(names().slice(1)).toEqual([["term_m1", "Fix the login page · writer"]]);
+
+    // The same work again changes nothing; turned off, the next work gives the member its own name back.
+    await finish(orca, "term_m1");
+    await delegate("Fix the login page");
+    expect(names()).toHaveLength(2);
+    await finish(orca, "term_m1");
+    on.value = false;
+    await delegate("Anything");
+    expect(names().slice(2)).toEqual([["term_m1", "writer"]]);
+    expect(store.member("term_m1")?.tabName).toBeUndefined();
+  });
+
+  it("shortens a long title so the role stays visible, and uses the role alone without a title", () => {
+    const name = tabName("tester 2", { id: "R1", title: "Rework how the importer\nretries failed uploads" });
+    expect(name).toBe("Rework how the importer… · tester 2");
+    expect(tabName("tester", { id: "R1", title: "R1" })).toBe("tester");
+    expect(tabName("tester")).toBe("tester");
+  });
 });
 
 describe("agent-team for terminals outside a team", () => {
@@ -1957,7 +2020,7 @@ describe("a planner's turn end (#64)", () => {
     expect(job.endedAt).toBeTruthy();
     expect(job.errors[0]).toContain("closed");
     expect(store.planner("term_live")!.status).toBe("planning");
-    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" }), locale: () => "en", problems: () => [] });
+    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "", runTitleInTabs: false }), locale: () => "en", problems: () => [] });
     expect(await api.dismissPlanner({ terminalId: "term_p3" })).toEqual({ ok: true });
     expect(store.planner("term_p3")).toBeUndefined();
   });
@@ -1965,7 +2028,7 @@ describe("a planner's turn end (#64)", () => {
 
 describe("planning a team with AI (#69)", () => {
   const apiWith = (plannerAgent: string, plannerModel: string) =>
-    createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent, plannerModel }), locale: () => "en", problems: () => [] });
+    createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent, plannerModel, runTitleInTabs: false }), locale: () => "en", problems: () => [] });
 
   it("uses the planner agent and model from the plugin settings when the caller names neither", async () => {
     const started = await apiWith("codex", "gpt-5.5").planTeam({ root, goal: "a team", name: "docs" });
@@ -2078,7 +2141,7 @@ describe("dead lead notifications and cascade run shutdown", () => {
     run = claimTask(run, "term_w", "T1", at).run;
     await store.create(run);
 
-    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" }), locale: () => "en", problems: () => [] });
+    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "", runTitleInTabs: false }), locale: () => "en", problems: () => [] });
     await api.endSession({ terminalId: "lead1" });
 
     const closed = store.get("run_cascade")!;
@@ -2108,7 +2171,7 @@ describe("dead lead notifications and cascade run shutdown", () => {
       return launch(input);
     });
     const close = vi.spyOn(fake, "closeTerminal").mockResolvedValue(undefined);
-    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" }), locale: () => "en", problems: () => [] });
+    const api = createApi({ adapter: fake, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "", runTitleInTabs: false }), locale: () => "en", problems: () => [] });
 
     const kickoff = mode === "swarm"
       ? shim("lead1", "kickoff", { userConfirmation: "confirmed in panel", entryRole: "writer" })
@@ -2199,7 +2262,7 @@ describe("showing an agent in Orca (#90)", () => {
     };
     const adapter = new OrcaAdapter(host);
     const cli = vi.spyOn(adapter, "runCli").mockRejectedValue(new Error("terminal_handle_stale"));
-    return { calls, cli, api: createApi({ adapter, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" }), locale: () => "en", problems: () => [] }) };
+    return { calls, cli, api: createApi({ adapter, store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "", runTitleInTabs: false }), locale: () => "en", problems: () => [] }) };
   };
   const member = (terminalId: string) => store.setMember({ terminalId, leadTerminalId: "lead1", role: "writer", agent: "opencode2", title: "writer 2", createdAt: new Date().toISOString() });
 
@@ -2224,6 +2287,13 @@ describe("showing an agent in Orca (#90)", () => {
     await member("term_1");
     expect(await focusApi(["terminal.focus"]).api.focus({ terminalId: "term_1" })).toEqual({ ok: false, shown: null, title: "writer 2", error: "terminal_handle_stale" });
     expect(await focusApi().api.focus({ terminalId: "structured-agent-session-unknown" })).toMatchObject({ ok: false, error: "the chat's workspace is unknown" });
+  });
+
+  it("names a tab that carries its run's title as Orca shows it (#92)", async () => {
+    await store.setLead({ ...lead("team"), workspaceId: "wt2:abc" });
+    await member(chat);
+    await store.patchMember(chat, { tabName: "Docs · writer 2" });
+    expect(await focusApi().api.focus({ terminalId: chat })).toMatchObject({ shown: "workspace", title: "Docs · writer 2" });
   });
 
   it("focuses a terminal as before", async () => {
@@ -2251,7 +2321,7 @@ describe("api.state stays under Orca's 1 MB reply cap (#58)", () => {
         },
       },
     };
-    return createApi({ adapter: new OrcaAdapter(host), store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "" }), locale: () => "en", problems: () => [] });
+    return createApi({ adapter: new OrcaAdapter(host), store, settings: async () => ({ language: "auto", directive: true, defaultTeam: "", plannerAgent: "", plannerModel: "", runTitleInTabs: false }), locale: () => "en", problems: () => [] });
   };
 
   it("leaves an ended lead's finished run out of state, and session still returns it", async () => {
@@ -2274,6 +2344,46 @@ describe("api.state stays under Orca's 1 MB reply cap (#58)", () => {
 
     const state = await stateApi().state();
     expect(state.leads.find((entry) => entry.terminalId === "lead1")?.run?.id).toBe("run_active");
+  });
+
+  it("leaves an open session's closed run out too, names it, and session returns it with the whole team", async () => {
+    const at = new Date(Date.now() - 60_000).toISOString();
+    await store.setLead(lead("team"));
+    await store.create({ ...createRun({ id: "run_closed", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "done", rounds: 1, language: "en", now: at }), status: "closed" });
+
+    const listed = (await stateApi().state()).leads.find((entry) => entry.terminalId === "lead1")!;
+    expect(listed.ended).toBe(false);
+    expect(listed.run).toBeNull();
+    expect(listed.latestRun).toMatchObject({ id: "run_closed", status: "closed" });
+    // Only what the panel shows of the team: its roles' instructions are what made it heavy.
+    expect(Object.keys(listed.team).sort()).toEqual(["lead", "preset"]);
+    const full = await stateApi().session({ terminalId: "lead1" });
+    expect(full?.run?.id).toBe("run_closed");
+    expect(full?.team.roles).toHaveLength(2);
+  });
+
+  it("stays under the cap with 40 active runs, keeping the newest sessions' runs", async () => {
+    const at = Date.now() - 600_000;
+    // Three bytes a character: Orca counts bytes, not characters.
+    const long = "汉".repeat(600);
+    for (let index = 0; index < 40; index += 1) {
+      const terminalId = `lead_${index}`;
+      const createdAt = new Date(at + index * 1000).toISOString();
+      await store.setLead({ ...lead("team"), terminalId, createdAt });
+      const run = createRun({ id: `run_${index}`, leadAgentId: terminalId, workspaceId: "w", mode: "team", title: `run ${index}`, rounds: 1, language: "en", now: createdAt });
+      const posts = Array.from({ length: 40 }, (_, seq) => ({ seq: seq + 1, at: createdAt, round: 1, author: "writer", agentId: "term_w", kind: "note" as const, text: long, to: [], files: [] }));
+      await store.create({ ...run, posts });
+    }
+
+    const state = await stateApi().state();
+    expect(Buffer.byteLength(JSON.stringify(state))).toBeLessThan(1024 * 1024);
+    expect(state.leads).toHaveLength(40);
+    const kept = state.leads.map((entry) => entry.run !== null);
+    expect(kept[0]).toBe(true);
+    expect(kept.at(-1)).toBe(false);
+    expect(kept.indexOf(false)).toBe(kept.filter(Boolean).length);
+    // What was left out can still be asked for.
+    expect(state.leads.at(-1)!.latestRun).toMatchObject({ id: "run_0", status: "active" });
   });
 
   it("stays small with 40 ended sessions that each ran", async () => {
