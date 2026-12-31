@@ -2276,6 +2276,46 @@ describe("api.state stays under Orca's 1 MB reply cap (#58)", () => {
     expect(state.leads.find((entry) => entry.terminalId === "lead1")?.run?.id).toBe("run_active");
   });
 
+  it("leaves an open session's closed run out too, names it, and session returns it with the whole team", async () => {
+    const at = new Date(Date.now() - 60_000).toISOString();
+    await store.setLead(lead("team"));
+    await store.create({ ...createRun({ id: "run_closed", leadAgentId: "lead1", workspaceId: "w", mode: "team", title: "done", rounds: 1, language: "en", now: at }), status: "closed" });
+
+    const listed = (await stateApi().state()).leads.find((entry) => entry.terminalId === "lead1")!;
+    expect(listed.ended).toBe(false);
+    expect(listed.run).toBeNull();
+    expect(listed.latestRun).toMatchObject({ id: "run_closed", status: "closed" });
+    // Only what the panel shows of the team: its roles' instructions are what made it heavy.
+    expect(Object.keys(listed.team).sort()).toEqual(["lead", "preset"]);
+    const full = await stateApi().session({ terminalId: "lead1" });
+    expect(full?.run?.id).toBe("run_closed");
+    expect(full?.team.roles).toHaveLength(2);
+  });
+
+  it("stays under the cap with 40 active runs, keeping the newest sessions' runs", async () => {
+    const at = Date.now() - 600_000;
+    // Three bytes a character: Orca counts bytes, not characters.
+    const long = "汉".repeat(600);
+    for (let index = 0; index < 40; index += 1) {
+      const terminalId = `lead_${index}`;
+      const createdAt = new Date(at + index * 1000).toISOString();
+      await store.setLead({ ...lead("team"), terminalId, createdAt });
+      const run = createRun({ id: `run_${index}`, leadAgentId: terminalId, workspaceId: "w", mode: "team", title: `run ${index}`, rounds: 1, language: "en", now: createdAt });
+      const posts = Array.from({ length: 40 }, (_, seq) => ({ seq: seq + 1, at: createdAt, round: 1, author: "writer", agentId: "term_w", kind: "note" as const, text: long, to: [], files: [] }));
+      await store.create({ ...run, posts });
+    }
+
+    const state = await stateApi().state();
+    expect(Buffer.byteLength(JSON.stringify(state))).toBeLessThan(1024 * 1024);
+    expect(state.leads).toHaveLength(40);
+    const kept = state.leads.map((entry) => entry.run !== null);
+    expect(kept[0]).toBe(true);
+    expect(kept.at(-1)).toBe(false);
+    expect(kept.indexOf(false)).toBe(kept.filter(Boolean).length);
+    // What was left out can still be asked for.
+    expect(state.leads.at(-1)!.latestRun).toMatchObject({ id: "run_0", status: "active" });
+  });
+
   it("stays small with 40 ended sessions that each ran", async () => {
     const at = Date.parse(new Date(Date.now() - 60_000).toISOString());
     const long = "x".repeat(600);

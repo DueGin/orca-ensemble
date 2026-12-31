@@ -141,6 +141,32 @@ describe("TeamsTab planner pickers (#69)", () => {
   });
 });
 
+describe("a session whose run the state listing left out (#58)", () => {
+  const listed = (over: object) => ({ terminalId: "lead1", workspaceId: "w1", workspaceName: "app", path: "/code/app", teamTitle: "web", source: "inline", team: { lead: { agent: "claude" } }, language: "en", configured: "team", override: null, locked: null, effective: "team", state: "done", createdAt: new Date(NOW).toISOString(), ended: false, roles: [], members: [], pendingBrief: null, run: null, latestRun: null, runCount: 0, ...over }) as unknown as AppState["leads"][number];
+  const page = async (lead: AppState["leads"][number]) => {
+    const { SessionTab } = await import("../src/ui/panel/session");
+    const state = { focused: { path: "/code/app" }, leads: [lead] } as unknown as AppState;
+    return renderToString(React.createElement(SessionTab, { state, selected: null, onSelect: () => undefined, onStart: () => undefined, refresh: () => undefined }));
+  };
+
+  it("shows that the run loads, rather than that there is none", async () => {
+    const html = await page(listed({ latestRun: { id: "R1", status: "closed", updatedAt: "2026-12-31T00:00:00Z" }, runCount: 1 }));
+    expect(html).toContain("Loading the run");
+    expect(html).not.toContain("No collaboration run");
+    expect(await page(listed({}))).toContain("No collaboration run");
+  });
+
+  it("reads the run again only when it changed, and never one that came with the listing", async () => {
+    const { runToRead } = await import("../src/ui/panel/lead-run");
+    const latestRun = { id: "R1", status: "active" as const, updatedAt: "t1" };
+    expect(runToRead(listed({ latestRun }))).toBe("R1@t1");
+    expect(runToRead(listed({ latestRun: { ...latestRun, updatedAt: "t2" } }))).toBe("R1@t2");
+    expect(runToRead(listed({ latestRun, run: { id: "R1" } }))).toBeNull();
+    expect(runToRead(listed({}))).toBeNull();
+    expect(runToRead(null)).toBeNull();
+  });
+});
+
 describe("showing an agent from the panel (#90)", () => {
   const press = async (answer: unknown) => {
     (window.orca as unknown as { plugin: unknown }).plugin = { request: async () => { if (answer instanceof Error) throw answer; return answer; } };

@@ -3,11 +3,12 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { TEAM_MODES, type TeamMode } from "../../shared/modes";
 import { runtimeLabel } from "../../shared/team";
-import type { AppState, LeadView } from "../../shared/views";
+import type { AppState, LeadRow } from "../../shared/views";
 import { focusAgent } from "../focus";
 import { t } from "../i18n";
 import { AgentAvatar, Badge, Button, Dot, Empty, Icon, Segmented, stateTone, useNow } from "../kit";
 import { call } from "../orca";
+import { useLeadRun } from "./lead-run";
 import { ComponentDetail, RunOverview, type ComponentPage } from "../run";
 
 const tone = (value: string) => ({ "--tone": value }) as CSSProperties;
@@ -19,11 +20,11 @@ function ago(at: string, now: number): string {
   return t("flow.ago.hours", { count: Math.round(seconds / 3600) });
 }
 
-function stateLabel(lead: LeadView): string {
+function stateLabel(lead: LeadRow): string {
   return t(`app.state.${lead.state}`);
 }
 
-function SessionCard({ lead, refresh }: { lead: LeadView; refresh(): void }) {
+function SessionCard({ lead, refresh }: { lead: LeadRow; refresh(): void }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const setMode = (mode: TeamMode) => {
@@ -76,7 +77,7 @@ function SessionCard({ lead, refresh }: { lead: LeadView; refresh(): void }) {
   );
 }
 
-function BriefCallout({ lead, refresh }: { lead: LeadView; refresh(): void }) {
+function BriefCallout({ lead, refresh }: { lead: LeadRow; refresh(): void }) {
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
   const pending = lead.pendingBrief;
   if (!pending) return null;
@@ -114,7 +115,7 @@ function BriefCallout({ lead, refresh }: { lead: LeadView; refresh(): void }) {
   );
 }
 
-function Members({ lead }: { lead: LeadView }) {
+function Members({ lead }: { lead: LeadRow }) {
   const runMembers = lead.run?.members ?? [];
   const rows = lead.members.map((member) => {
     const inRun = runMembers.find((entry) => entry.agentId === member.terminalId);
@@ -150,11 +151,12 @@ function Members({ lead }: { lead: LeadView }) {
   );
 }
 
-function RunSection({ lead }: { lead: LeadView }) {
+function RunSection({ lead }: { lead: LeadRow }) {
   const [page, setPage] = useState<ComponentPage | null>(null);
   const run = lead.run;
   const live = useMemo(() => Object.fromEntries(lead.members.map((member) => [member.terminalId, member.state])), [lead.members]);
   useEffect(() => setPage(null), [run?.id]);
+  if (!run && lead.latestRun) return <span className="small muted">{t("report.loading")}</span>;
   if (!run) return lead.pendingBrief ? null : <span className="small muted">{t("session.noRun")}</span>;
   if (page) {
     return <ComponentDetail runId={run.id} page={page} compact onBack={() => setPage(null)} onOpen={setPage} onFocusAgent={focusAgent} />;
@@ -177,19 +179,7 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
   const here = state.leads.filter((lead) => lead.path === focusedPath && (showEnded || !lead.ended));
   const others = state.leads.filter((lead) => lead.path !== focusedPath && (showEnded || !lead.ended));
   const current = useMemo(() => state.leads.find((lead) => lead.terminalId === selected) ?? here.find((lead) => !lead.ended) ?? here[0] ?? others.find((lead) => !lead.ended) ?? null, [state, selected, here, others]);
-  // `state` leaves an ended session's run out to stay under Orca's 1 MB reply cap (#58); read it with `session` when one
-  // is opened.
-  const endedId = current?.ended && !current.run ? current.terminalId : null;
-  const [loaded, setLoaded] = useState<LeadView | null>(null);
-  useEffect(() => {
-    setLoaded(null);
-    if (!endedId) return;
-    let alive = true;
-    void call("session", { terminalId: endedId }).then((view) => {
-      if (alive && view) setLoaded(view);
-    }, () => undefined);
-    return () => { alive = false; };
-  }, [endedId]);
+  const run = useLeadRun(current);
   if (!current) {
     return (
       <div className="stack">
@@ -198,7 +188,7 @@ export function SessionTab({ state, selected, onSelect, onStart, refresh }: { st
       </div>
     );
   }
-  const lead: LeadView = loaded && loaded.terminalId === current.terminalId ? { ...current, run: loaded.run } : current;
+  const lead: LeadRow = { ...current, run };
   const pickable = [...here, ...others];
   return (
     <div className="stack" style={{ "--gap": "12px" } as CSSProperties}>

@@ -6,7 +6,7 @@ import { realpathSync } from "node:fs";
 import type { ShimRequest, ShimResponse } from "../shared/ipc";
 import { isPromptLanguage, isTeamMode, TEAM_MODES, type PromptLanguage, type TeamMode } from "../shared/modes";
 import { teamTitle } from "../shared/team";
-import type { LeadView, ProjectView, RunDetail, StartInput } from "../shared/views";
+import type { LeadRow, ProjectView, RunDetail, StartInput } from "../shared/views";
 import type { Api } from "./api";
 
 export const CLIENT_BIN = "orca-ensemble";
@@ -118,7 +118,7 @@ const presetLine = (preset: PresetEntry) => {
 };
 
 /** The session a lead id (or a unique prefix of one) names, among the plugin's sessions. */
-function pickLead(leads: LeadView[], given: string | undefined): LeadView | string {
+function pickLead(leads: LeadRow[], given: string | undefined): LeadRow | string {
   if (!given) return leads.filter((lead) => !lead.ended).length === 1 ? leads.find((lead) => !lead.ended)! : "Name the session: its lead id, from `orca-ensemble sessions`.";
   const exact = leads.find((lead) => lead.terminalId === given);
   if (exact) return exact;
@@ -155,7 +155,7 @@ function placeOf(projects: ProjectView[], workspaces: { id?: string; path: strin
   return { project, path: workspace ? normalized(workspace.path) : project.path, ...(workspace?.id ? { workspaceId: workspace.id } : {}) };
 }
 
-function sessionLines(lead: LeadView): string[] {
+function sessionLines(lead: LeadRow): string[] {
   const run = lead.run;
   return [
     `${lead.terminalId}  ${lead.teamTitle} · ${lead.effective}${lead.locked ? " (locked)" : ""} · ${lead.ended ? "ended" : lead.state} · ${lead.path}`,
@@ -164,7 +164,7 @@ function sessionLines(lead: LeadView): string[] {
   ].filter((line): line is string => !!line);
 }
 
-function briefLines(lead: LeadView): string[] {
+function briefLines(lead: LeadRow): string[] {
   const pending = lead.pendingBrief;
   if (!pending) return [];
   const { brief } = pending;
@@ -181,7 +181,7 @@ function briefLines(lead: LeadView): string[] {
   ];
 }
 
-function statusLines(lead: LeadView, reply: string | null): string[] {
+function statusLines(lead: LeadRow, reply: string | null): string[] {
   return [
     ...sessionLines(lead),
     lead.members.length ? `Members: ${lead.members.map((member) => `${member.title} (${member.agent}${member.model ? `/${member.model}` : ""}, ${member.state})`).join("; ")}` : "Members: none started yet",
@@ -214,6 +214,8 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
 
   const leads = async () => (await api.state()).leads;
   const lead = async (given: string | undefined) => pickLead(await leads(), given);
+  /** The session in full: `state` lists leads without their team's roles and, mostly, without their run (#58). */
+  const full = async (row: LeadRow): Promise<LeadRow> => (await api.session({ terminalId: row.terminalId }).catch(() => null)) ?? row;
 
   /** Waits until the lead stops working: it replied, a brief waits, or it is blocked; or the time runs out. */
   const waitFor = async (terminalId: string, seconds: number) => {
@@ -296,8 +298,7 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
     case "sessions": {
       const list = await leads();
       const shown = flags.all ? list : list.filter((entry) => !entry.ended);
-      // `state` leaves an ended session's run out (#58); a full session view names it.
-      const views = await Promise.all(shown.map((entry) => entry.run || !entry.ended || !entry.runCount ? entry : api.session({ terminalId: entry.terminalId }).then((view) => view ?? entry).catch(() => entry)));
+      const views = await Promise.all(shown.map(full));
       return ok(views.length ? views.flatMap(sessionLines) : ["No team sessions. Start one with `orca-ensemble start <path> <request>`."], { sessions: views });
     }
 
@@ -391,8 +392,7 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
     case "status": {
       const found = await lead(words[0]);
       if (typeof found === "string") return fail(found);
-      // `state` leaves an ended session's run out to stay under Orca's 1 MB reply cap (#58).
-      const view = found.run ? found : (await api.session({ terminalId: found.terminalId }).catch(() => null)) ?? found;
+      const view = await full(found);
       const reply = await deps.lastReply(found.terminalId).catch(() => null);
       return ok(statusLines(view, reply), { session: view, lastReply: reply });
     }
@@ -436,9 +436,7 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const given = words[0];
       const list = await leads();
       const found = given ? pickLead(list, given) : pickLead(list, undefined);
-      // `state` leaves an ended session's run out (#58); read the session for its run id.
-      const full = typeof found === "string" || found.run ? null : await api.session({ terminalId: found.terminalId }).catch(() => null);
-      const runId = typeof found === "string" ? given : found.run?.id ?? full?.run?.id;
+      const runId = typeof found === "string" ? given : found.latestRun?.id;
       if (!runId) return fail(typeof found === "string" ? found : "That session has no run yet.");
       const run = await api.runDetail({ runId });
       if (!run) return fail(typeof found === "string" ? found : `No run ${runId}.`);
