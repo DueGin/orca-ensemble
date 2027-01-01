@@ -180,10 +180,15 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   orca.commands.register("ensemble.installCommand", async () => {
     const lang = languageFromLocale(locale);
     let path: string;
+    let cmdProblem = "";
     try {
       path = installClientCommand(homedir());
       // PowerShell and cmd can't run the script: they get a .cmd beside it.
-      if (process.platform === "win32") path = installCmdCommand(homedir(), pluginRoot, CLIENT_BIN, process.execPath) ?? path;
+      if (process.platform === "win32") {
+        const cmd = installCmdCommand(homedir(), pluginRoot, CLIENT_BIN, process.execPath);
+        if (cmd) path = cmd;
+        else cmdProblem = inLanguage(lang, `It runs in Git Bash only: ${path}.cmd, for PowerShell and cmd, was not written (another file is there, or the plugin's path has characters a batch file can't hold).`, `它只能在 Git Bash 里运行：供 PowerShell 和 cmd 使用的 ${path}.cmd 没有写入（那里已有别的文件，或插件路径含有批处理文件无法表示的字符）。`, `它只能在 Git Bash 裡執行：供 PowerShell 和 cmd 使用的 ${path}.cmd 沒有寫入（那裡已有別的檔案，或外掛路徑含有批次檔無法表示的字元）。`);
+      }
     } catch (error) {
       return inLanguage(lang, `Could not install the command: ${String(error)}`, `安装失败：${String(error)}`, `安裝失敗：${String(error)}`);
     }
@@ -197,8 +202,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       teamProblem = inLanguage(lang, `agent-team was not installed: ${String(error)}.`, `agent-team 未安装：${String(error)}。`, `agent-team 未安裝：${String(error)}。`);
     }
     const installed = inLanguage(lang, `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`, `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`, `已安裝 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或終端可以執行 \`${CLIENT_BIN} help\` 來驅動團隊（需要 ~/.local/bin 在 PATH 上，否則用完整路徑）。`);
-    if (!teamProblem) return installed;
-    return isChinese(lang) ? `${installed}${teamProblem}` : `${installed} ${teamProblem}`;
+    return [installed, cmdProblem, teamProblem].filter(Boolean).join(isChinese(lang) ? "" : " ");
   });
   orca.commands.register("ensemble.startHere", async () => {
     await orca.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => undefined);
