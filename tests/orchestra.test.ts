@@ -114,6 +114,54 @@ describe("Orchestra over a stub adapter", () => {
   });
 });
 
+describe("asking whether Orca has orchestration", () => {
+  beforeEach(() => resetOrchestrationSupport());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    resetOrchestrationSupport();
+  });
+
+  /** How execFile reports a command that exited with an error, and one it killed at its timeout. */
+  const exited = () => Object.assign(new Error("Command failed: orca orchestration worker-start --help"), { code: 1, killed: false });
+  const timedOut = () => Object.assign(new Error("Command failed: orca orchestration worker-start --help"), { code: null, killed: true, signal: "SIGTERM" });
+
+  it("asks again after a probe that timed out, and keeps the answer once there is one", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    let busy = true;
+    const { adapter, calls } = stub(() => {
+      if (busy) throw timedOut();
+      return "Usage: orca orchestration worker-start";
+    });
+    const orchestra = new Orchestra(adapter, () => "term_lead");
+    expect(await detectOrchestration(adapter)).toBe(false);
+    expect(orchestra.enabled()).toBe(false);
+    expect(log).toHaveBeenCalledTimes(1);
+    busy = false;
+    expect(await orchestra.ready()).toBe(true);
+    expect(orchestra.enabled()).toBe(true);
+    expect(await orchestra.ready()).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("keeps the no of an Orca that doesn't know the command", async () => {
+    const { adapter, calls } = stub(() => {
+      throw exited();
+    });
+    expect(await detectOrchestration(adapter)).toBe(false);
+    expect(await new Orchestra(adapter, () => "term_lead").ready()).toBe(false);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("gives callers that come while it asks the same answer", async () => {
+    const { adapter, calls } = stub(() => "");
+    const first = detectOrchestration(adapter);
+    // A member started right after the plugin did: its run must not go on as if Orca had no orchestration.
+    expect(await new Orchestra(adapter, () => "term_lead").ready()).toBe(true);
+    expect(await first).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe("a member's own handoff", () => {
   beforeEach(() => resetOrchestrationSupport());
   afterEach(() => resetOrchestrationSupport());
