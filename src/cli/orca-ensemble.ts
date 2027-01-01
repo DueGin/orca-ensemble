@@ -5,6 +5,7 @@ import { realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { connectionDenied, deniedMessage, runningSocket, socketOwner, socketPath } from "../shared/paths";
+import { timeLimit } from "./time-limit";
 
 function pluginRoot(): string | null {
   try {
@@ -108,15 +109,8 @@ async function main(): Promise<number> {
   const dash = args.indexOf("-");
   if (dash >= 0) args.splice(dash, 1, (await readStdin()).trim());
   const paths = socketsOf(named);
-  // `wait` and `start --wait` may take as long as asked, and a little longer.
-  const valueOf = (flag: string) => {
-    const at = args.indexOf(flag);
-    return at >= 0 ? Number(args[at + 1]) : Number.NaN;
-  };
-  const asked = Number.isFinite(valueOf("--timeout")) ? valueOf("--timeout") : valueOf("--wait");
-  const timeoutMs = ((Number.isFinite(asked) && asked > 0 ? asked : 540) + 120) * 1000;
   const request = { command, input: { args }, terminalId: null, workspaceId: null, userDataPath: process.env.ORCA_USER_DATA_PATH ?? null, cwd: process.cwd(), client: true };
-  const answer = await reach(paths, request, timeoutMs);
+  const answer = await reach(paths, request, timeLimit(args));
   if (answer === "unreachable") {
     const message = "orca-ensemble: Orca with the Ensemble plugin is not running (open Orca and enable the plugin in Settings → Plugins).";
     process.stderr.write(json ? `${JSON.stringify({ ok: false, error: message })}\n` : `${message}\n`);

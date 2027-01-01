@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { build } from "esbuild";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { timeLimit } from "../src/cli/time-limit";
+import { handleClient, type ClientDeps } from "../src/worker/client";
 
 describe("asking agent-team for a command's help", () => {
   let base: string;
@@ -59,5 +61,24 @@ describe("asking agent-team for a command's help", () => {
     expect(await run("report", "Documented the --help output.")).toMatchObject([{ command: "report", input: { result: "Documented the --help output." } }]);
     expect(await run("report", "--help", "is documented")).toMatchObject([{}, { command: "report", input: { result: "--help is documented" } }]);
     expect(await run("report", '{"result":"--help"}')).toMatchObject([{}, {}, { command: "report", input: { result: "--help" } }]);
+  });
+});
+
+describe("how long orca-ensemble waits for the plugin", () => {
+  it("is as long as asked and two minutes more, in either form of the flag", () => {
+    for (const args of [["term_1", "--timeout", "900"], ["term_1", "--timeout=900"], ["/repo", "--wait=900", "Do it"], ["/repo", "--wait", "900", "Do it"]]) expect(timeLimit(args)).toBe(1020_000);
+    for (const args of [[], ["/repo", "--wait", "Do it"], ["term_1", "--timeout=soon"], ["term_1", "--timeout=0"]]) expect(timeLimit(args)).toBe(660_000);
+  });
+});
+
+describe("asking orca-ensemble for help", () => {
+  it("shows it for `end --help`, and leaves the only session open", async () => {
+    const ended: string[] = [];
+    const api = { state: async () => ({ leads: [{ terminalId: "term_1", ended: false }] }), endSession: async ({ terminalId }: { terminalId: string }) => (ended.push(terminalId), { ok: true }) };
+    const end = (...args: string[]) => handleClient({ command: "end", input: { args }, terminalId: null, workspaceId: null, userDataPath: null, cwd: "/", client: true }, { api } as unknown as ClientDeps);
+    for (const flag of ["--help", "-h"]) expect((await end(flag)).text).toContain("orca-ensemble end <lead>");
+    expect(ended).toEqual([]);
+    await end();
+    expect(ended).toEqual(["term_1"]);
   });
 });
