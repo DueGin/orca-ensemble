@@ -150,6 +150,67 @@ describe("the Ensemble terminal mail to chats is sent from", () => {
     const create = calls.find((args) => args[0] === "terminal" && args[1] === "create")!;
     expect(create[create.indexOf("--command") + 1]).toBe(senderCommand());
   });
+
+  /** Orca with these terminals open; `terminal create` opens another. `refuse` names a sender Orca won't send from. */
+  function orcaWith(open: { handle: string; title: string; connected?: boolean }[], refuse?: string) {
+    const made: string[] = [];
+    const from: string[] = [];
+    const lists: string[][] = [];
+    /** A worker as Orca starts one: it knows nothing of the worker before it. */
+    const start = () => {
+      const adapter = new OrcaAdapter(worker);
+      adapter.chatHome = () => "/repo";
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        if (args[1] === "list") {
+          lists.push(args);
+          return { terminals: open };
+        }
+        if (args[1] === "show") return { terminal: open.find((row) => row.handle === args[3]) ?? { connected: false } };
+        if (args[1] === "create") {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          const handle = `term_made${made.length + 1}`;
+          made.push(handle);
+          open.push({ handle, title: args[args.indexOf("--title") + 1]!, connected: true });
+          return { terminal: { handle } };
+        }
+        const sender = args[args.indexOf("--from") + 1]!;
+        if (sender === refuse) throw Object.assign(new Error("No such sender."), { code: "sender_not_found" });
+        from.push(sender);
+        return { ok: true };
+      }) as never);
+      return adapter;
+    };
+    return { start, made, from, lists };
+  }
+
+  it("is the one an earlier worker left open, after Orca restarted the plugin", async () => {
+    const orca = orcaWith([{ handle: "term_user", title: "zsh", connected: true }]);
+    for (let restart = 0; restart < 3; restart += 1) {
+      const adapter = orca.start();
+      expect(await adapter.mail("chat:session-1", "hello")).toBe(true);
+      expect(await adapter.mail("chat:session-1", "again")).toBe(true);
+    }
+    expect(orca.made).toEqual(["term_made1"]);
+    expect(new Set(orca.from)).toEqual(new Set(["term_made1"]));
+    // Only the chat's own workspace is asked, once per worker.
+    expect(orca.lists).toEqual(Array(3).fill(["terminal", "list", "--worktree", "path:/repo"]));
+  });
+
+  it("is made once for messages that go out at the same time", async () => {
+    const orca = orcaWith([]);
+    const adapter = orca.start();
+    expect(await Promise.all([adapter.mail("chat:session-1", "a"), adapter.mail("chat:session-2", "b"), adapter.mail("chat:session-3", "c")])).toEqual([true, true, true]);
+    expect(orca.made).toEqual(["term_made1"]);
+  });
+
+  it("is a new one when the one left is closed, or Orca won't send from it", async () => {
+    const closed = orcaWith([{ handle: "term_old", title: "Ensemble", connected: false }]);
+    expect(await closed.start().mail("chat:session-1", "hello")).toBe(true);
+    expect(closed.from).toEqual(["term_made1"]);
+    const refused = orcaWith([{ handle: "term_old", title: "Ensemble", connected: true }], "term_old");
+    expect(await refused.start().mail("chat:session-1", "hello")).toBe(true);
+    expect(refused.from).toEqual(["term_made1"]);
+  });
 });
 
 describe("a member terminal found gone", () => {
