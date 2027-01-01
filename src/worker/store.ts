@@ -2,13 +2,14 @@
 // members and launches in flight. Changes to a run go one at a time and are traced into its data flow.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
-import { readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { Surface } from "../shared/agents";
 import { memberOf, newRunId, normalizeRun, type PendingBrief, type Run } from "../shared/collab";
 import { logEvents, traceRun, type FlowParty, type NewEvent } from "../shared/flow";
 import type { CollabMode, PromptLanguage, TeamMode } from "../shared/modes";
 import type { Team } from "../shared/team";
+import { readJsonOrSetAside, writeAtomic } from "./files";
 
 /** Where a session's team comes from: a team file of the project (re-read on every status), a preset, or a copy. */
 export type TeamSource = { kind: "file"; file: string } | { kind: "preset"; presetId: string } | { kind: "inline" };
@@ -111,12 +112,6 @@ interface Index {
 const actors = new AsyncLocalStorage<FlowParty>();
 export const asActor = <T>(actor: FlowParty, work: () => Promise<T>): Promise<T> => actors.run(actor, work);
 
-async function writeAtomic(file: string, text: string): Promise<void> {
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temp, text);
-  await rename(temp, file);
-}
-
 /**
  * Drops launches no hook took. Orca runs the launch hook while `orca agent launch` is under way (two minutes at most), so
  * a member's launch left after 15 minutes never reached it (Orca refused it, or the hook was skipped); a lead's or a
@@ -151,11 +146,7 @@ export class Store {
 
   load(): Promise<void> {
     this.loaded ??= (async () => {
-      try {
-        this.index = { leads: {}, members: {}, launches: {}, planners: {}, ...JSON.parse(await readFile(join(this.dir, "index.json"), "utf8")) };
-      } catch {
-        // First start.
-      }
+      this.index = { leads: {}, members: {}, launches: {}, planners: {}, ...(await readJsonOrSetAside<Partial<Index>>(join(this.dir, "index.json"))) };
       for (const name of await readdir(join(this.dir, "runs")).catch(() => [] as string[])) {
         if (!name.endsWith(".json")) continue;
         try {
@@ -238,13 +229,35 @@ export class Store {
     this.onChange(id);
   }
 
-  /** Forgets closed runs past the newest `keep`. */
+  /**
+   * Forgets closed runs past the newest `keep`, then ended sessions past the newest `keep` with no run left, along with
+   * their members, and finished planners past as many. The index holds them all and is rewritten on every change.
+   */
   async prune(keep = 80): Promise<void> {
     const closed = [...this.runs.values()].filter((run) => run.status === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     for (const run of closed.slice(keep)) {
       this.runs.delete(run.id);
+      this.queues.delete(run.id);
       await unlink(join(this.dir, "runs", `${run.id}.json`)).catch(() => undefined);
     }
+    if (!this.forgettable(this.index, keep).length) return;
+    // Picked again inside the change: a session may have come back while earlier changes were written.
+    await this.updateIndex((index) => {
+      for (const { section, id } of this.forgettable(index, keep)) delete index[section][id];
+    });
+  }
+
+  /** The sessions, members and planners `prune` may drop. */
+  private forgettable(index: Index, keep: number): { section: "leads" | "members" | "planners"; id: string }[] {
+    const past = <T extends { terminalId: string; endedAt: string | null }>(entries: Record<string, T>) =>
+      Object.values(entries).filter((entry) => entry.endedAt).sort((a, b) => b.endedAt!.localeCompare(a.endedAt!)).slice(keep).map((entry) => entry.terminalId);
+    const withRun = new Set([...this.runs.values()].map((run) => run.leadAgentId));
+    const leads = new Set(past(index.leads).filter((id) => !withRun.has(id)));
+    return [
+      ...[...leads].map((id) => ({ section: "leads" as const, id })),
+      ...Object.values(index.members).filter((member) => leads.has(member.leadTerminalId)).map((member) => ({ section: "members" as const, id: member.terminalId })),
+      ...past(index.planners).map((id) => ({ section: "planners" as const, id })),
+    ];
   }
 
   // ----- Sessions

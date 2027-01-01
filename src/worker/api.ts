@@ -357,6 +357,8 @@ export function createApi(deps: ApiDeps) {
       });
       await noteLaunchAdjustment(team.lead.agent, made.note);
       await store.updateIndex((index) => {
+        // A chat has no launch hook to take the launch's record.
+        if (made.surface === "chat") delete index.launches[launchId];
         const lead = index.leads[made.terminalId];
         index.leads[made.terminalId] = { ...(lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath!) } as LeadSession;
       });
@@ -366,8 +368,10 @@ export function createApi(deps: ApiDeps) {
     if (!path) throw new Error("Pick a workspace or a project.");
     const workspaceId = input.workspaceId ?? null;
     await store.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId, path }, model, effort: team.lead.effort, createdAt: new Date().toISOString() });
-    const { terminalId } = await startLead({ path, workspaceId, team, prompt: marked, chatPrompt: chatMarked });
+    const { terminalId, surface } = await startLead({ path, workspaceId, team, prompt: marked, chatPrompt: chatMarked });
     await store.updateIndex((index) => {
+      // A chat has no launch hook to take the launch's record.
+      if (surface === "chat") delete index.launches[launchId];
       const lead = index.leads[terminalId];
       index.leads[terminalId] = { ...(lead ?? { ...base, terminalId, workspaceId, agentSessionId: null, createdAt: new Date().toISOString(), endedAt: null }), workspaceId: lead?.workspaceId ?? workspaceId, path, projectName: baseName(path) } as LeadSession;
     });
@@ -478,7 +482,8 @@ export function createApi(deps: ApiDeps) {
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents());
       await store.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, model: plannerModel, createdAt: new Date().toISOString() });
-      const { terminalId } = await adapter.launch({ path: root, workspaceId, agent: plannerAgent, model: plannerModel, prompt: `[ensemble:${launchId}]\n${prompt}`, focus: false });
+      const { terminalId, surface } = await adapter.launch({ path: root, workspaceId, agent: plannerAgent, model: plannerModel, prompt: `[ensemble:${launchId}]\n${prompt}`, focus: false });
+      if (surface === "chat") await store.dropLaunch(launchId);
       if (!store.planner(terminalId)) await store.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: new Date().toISOString(), endedAt: null });
       return { terminalId, file };
     },
