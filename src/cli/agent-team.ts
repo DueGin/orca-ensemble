@@ -1,6 +1,7 @@
 // `agent-team`: how the lead and members reach the plugin from their shell. It sends one request to the plugin's worker
 // over its socket, prints the answer and exits non-zero on an error.
-//   agent-team <command> '<json>'      agent-team <command> - <<'JSON' ... JSON      agent-team help [command]
+//   agent-team <command> '<json>'      agent-team <command> - <<'JSON' ... JSON
+//   agent-team help [command]          agent-team <command> --help
 import { realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
@@ -36,10 +37,21 @@ function readStdin(waitMs: number): Promise<string> {
   });
 }
 
+/**
+ * `agent-team <command> --help` (or `-h`) as `agent-team help <command>`, and `--help` alone as `help`; null for anything
+ * else. Passed on as it is, `--help` would be the command's text: `agent-team report --help` would hand the lead "--help"
+ * as the member's result and finish its task. Only a flag standing alone asks for help, so text that mentions one is text.
+ */
+function helpAsked(args: readonly string[]): [string, ...string[]] | null {
+  const flag = (arg: string | undefined) => arg === "--help" || arg === "-h";
+  if (args.length === 1 && flag(args[0])) return ["help"];
+  if (args.length === 2 && flag(args[1])) return ["help", ...(flag(args[0]) || args[0] === "help" ? [] : [args[0]!])];
+  return null;
+}
+
 async function main(): Promise<number> {
   const args = process.argv.slice(2);
-  const command = args[0] ?? "help";
-  const rest = args.slice(1);
+  const [command, ...rest] = helpAsked(args) ?? [args[0] ?? "help", ...args.slice(1)];
   let input: unknown = {};
   let problem: string | null = null;
   const parse = (text: string): unknown => {
