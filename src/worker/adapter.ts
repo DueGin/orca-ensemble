@@ -1,17 +1,13 @@
 // The worker's view of Orca: the host API it was granted, plus Orca's own CLI for what the host API leaves out (typing
 // into a terminal of a workspace that isn't focused, launching an agent with a model and effort, mailing a chat). The
 // CLI is the one Orca ships beside the worker's own executable, aimed at the same Orca profile.
-//
-// An agent runs in a terminal or as a chat (Orca's graphical client). A chat has no terminal: it is reached by Orca's
-// orchestration mail, which Orca delivers when its current turn ends, and which needs a terminal as the sender. The
-// plugin keeps one quiet terminal per workspace for that ("Ensemble"), made when a chat first needs a message.
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, win32 } from "node:path";
 import { CHAT_HANDLE_PREFIX, chatHandleFromPaneKey, chatSessionId, isChatHandle, parseOmpModels, parsePiModels, type Surface } from "../shared/agents";
 import { commandLineTooLong, connectionDenied, orcaCliName, workspaceParts } from "../shared/paths";
-import { callerIs } from "./caller";
+import { callerIs, currentCaller } from "./caller";
 import { clearLaunchAttempt, setLaunchAttempt, takeAppliedOpenCodeProfile, takeHookHandled, takeHookLaunchNote, warmOpenCode } from "./hooks";
 
 /** The `orca` object Orca passes to the worker's activate(). Only what this plugin uses. */
@@ -259,25 +255,6 @@ export function cliCommand(cli: string, args: string[], profile: string, os: Nod
   return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
 }
 
-/** What the workspace's Ensemble terminal says it is for. */
-const SENDER_NOTE = [
-  "Ensemble: this terminal carries team messages to the lead and members that run as chats.",
-  "Keep it open while a team works; closing it is safe, it comes back when needed.",
-  "Ensemble：这个终端用来给以图形界面（聊天）运行的协调器和成员转发团队消息。团队工作时请保留它；关掉也没关系，需要时会重新打开。",
-];
-
-/**
- * The command the Ensemble terminal starts with: its note, then nothing, so it stays quiet. Orca types the command into
- * the shell the terminal runs: a login shell on macOS and Linux. On Windows that is whatever shell Orca's terminals use
- * (PowerShell by default, cmd, Git Bash or WSL), and PowerShell and cmd have no printf, exec or tail (#32): there it is a
- * single `echo` of the note on one line, which each of those shells runs, and the shell then stays open by itself.
- */
-export function senderCommand(os: NodeJS.Platform = platform()): string {
-  const lines = SENDER_NOTE.map((line) => line.replace(/'/g, ""));
-  if (os === "win32") return `echo '${lines.join(" ")}'`;
-  return `printf '%b\n' '${lines.join("\n")}'; exec tail -f /dev/null`;
-}
-
 /**
  * How to ask pi or omp for its models (`<agent> --list-models`, or another fixed command line of the plugin's own, such
  * as `omp models --json`): in a login shell so its own PATH applies, or cmd on Windows.
@@ -293,17 +270,15 @@ function deferOpenCodeFocus(agent: string, surface: Surface): boolean {
   return surface === "terminal" && (agent === "opencode" || agent === "opencode2");
 }
 
+function senderAddress(handle: string): string {
+  return isChatHandle(handle) ? "orca_session_id:" + chatSessionId(handle) : handle;
+}
+
 export class OrcaAdapter {
   /** Agents by terminal id, kept from agent.status.changed and agents.list. */
   readonly agents = new Map<string, AgentRow & { workspaceId: string | null; workspaceListId?: string; at: number }>();
   /** Chats by their agent's session id, learned from status events: agents.list names a chat only by session. */
   private readonly chatsBySession = new Map<string, string>();
-  /** The workspace path a message to a chat is sent from (the team's), set by the collaboration code. */
-  chatHome: (handle: string) => string | null = () => null;
-  /** The workspace id a message to a chat is sent from, set by the collaboration code; null when unknown. */
-  chatWorkspaceId: (handle: string) => string | null = () => null;
-  /** The lead of a chat's team (or the chat itself when it leads), set by the collaboration code. */
-  chatLead: (handle: string) => string | null = () => null;
   /** The `agent-team` command, for agents whose shell has no PATH from the launch hook (chats). */
   teamBin = "agent-team";
   /** Consumes an unconsumed PendingLaunch when a launch failed, opened as a chat, or skipped the launch hook. */
@@ -863,68 +838,32 @@ export class OrcaAdapter {
 
   // ----- Mail to chats
 
-  /** The quiet terminal each workspace's mail to chats is sent from, by workspace id (or path when no id is known). */
-  private readonly senders = new Map<string, string>();
-
-  /** The terminal mail to chats in the workspace at `path` comes from, made when there is none. */
-  private async sender(path: string, workspaceId?: string | null): Promise<string> {
-    const key = workspaceId ?? path;
-    const known = this.senders.get(key);
-    if (known && (await this.terminalAlive(known))) return known;
-    const selector = worktreeSelector(workspaceId, path) ?? `path:${path}`;
-    const created = await this.runCli<{ terminal: { handle: string } }>(["terminal", "create", "--worktree", selector, "--title", "Ensemble", "--command", senderCommand()], 60_000);
-    this.senders.set(key, created.terminal.handle);
-    return created.terminal.handle;
+  async notice(handle: string, text: string): Promise<boolean> {
+    const reply = await this.runCli(["agent", "send", senderAddress(handle), "[Ensemble notice]\n" + text], 30_000);
+    return reply?.status === "accepted";
   }
 
-  /**
-   * Sends text to a chat as Orca mail: an idle chat gets it as its next message, a busy one when its turn ends. Mail
-   * needs a terminal as its sender: the workspace's Ensemble terminal. A chat that is gone refuses it.
-   */
-  async mail(handle: string, text: string): Promise<boolean> {
-    // A chat that belongs to an Orca bot refuses an untyped message ("A bot takes --type question ..."); a question wakes it.
-    // The bot answers a question by mail to the sender, which the plugin does not read; "question" is used only because it wakes the bot.
-    const botTyped = async (send: (extra: string[]) => Promise<unknown>): Promise<void> => {
-      try {
-        await send([]);
-      } catch (error) {
-        if (!/takes --type/i.test((error as Error).message)) throw error;
-        await send(["--type", "question"]);
-      }
-    };
-    const home = this.chatHome(handle);
-    if (!home) return false;
-    const homeWorkspaceId = this.chatWorkspaceId(handle);
-    const subject = (text.replace(/^\[[^\]]*\]\s*/, "").split("\n").find((line) => line.trim()) ?? "Ensemble").trim().slice(0, 80) || "Ensemble";
-    // The lead is calling: the message goes out from the lead's own shell, as the lead (no sender terminal needed).
-    const lead = this.chatLead(handle);
-    if (callerIs(lead)) {
-      try {
-        await botTyped((extra) => this.cliAs(lead, ["orchestration", "send", "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text, ...extra], 30_000));
-        this.noteWorking(handle);
-        return true;
-      } catch {
-        // Fall back to the workspace's sender terminal below.
-      }
-    }
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const from = await this.sender(home, homeWorkspaceId);
-      try {
-        await botTyped((extra) => this.runCli(["orchestration", "send", "--from", from, "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text, ...extra], 30_000));
-        this.noteWorking(handle);
-        return true;
-      } catch (error) {
-        const code = (error as { code?: string }).code ?? "";
-        if (/sender|terminal_not_found|no_active/i.test(code) && attempt === 0) {
-          this.senders.delete(homeWorkspaceId ?? home);
-          continue;
+  async mail(handle: string, text: string, type?: "handoff"): Promise<boolean> {
+    try {
+      const caller = currentCaller();
+      if (caller && caller.handle !== handle) {
+        const subject = text.trim().split("\n")[0]?.slice(0, 80) || "Ensemble";
+        const args = ["orchestration", "send", "--to", senderAddress(handle), "--subject", subject, "--body", text];
+        try {
+          await caller.exec(type ? [...args, "--type", type] : args, 30_000);
+        } catch (error) {
+          if (type || !/takes --type/i.test((error as Error).message)) throw error;
+          await caller.exec([...args, "--type", "question"], 30_000);
         }
-        if (code === "session_not_found" || code === "session_closed") this.goneChats.add(handle);
-        else console.error(`[ensemble] mail to ${handle} failed (${code || "no code"}): ${(error as Error).message}`);
-        return false;
-      }
+      } else if (!(await this.notice(handle, text))) return false;
+      this.noteWorking(handle);
+      return true;
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "session_not_found" || code === "session_closed") this.goneChats.add(handle);
+      else console.error("[ensemble] delivery failed: " + (code ?? "unknown") + " " + (error as Error).message);
+      return false;
     }
-    return false;
   }
 
   // ----- Models the host's agents can run
