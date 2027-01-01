@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { toJson } from "../shared/json";
 import { inLanguage, isChinese, isPromptLanguage, languageFromLocale, PLUGIN_MESSAGE_PREFIX, TEAM_BIN } from "../shared/modes";
+import { inWorkspace } from "../shared/path-compare";
 import { dataDir, otherVersions, socketPath, versionDataDir, workspaceParts } from "../shared/paths";
 import type { ShimExec, ShimExecResult, ShimRequest } from "../shared/ipc";
 import type { Caller } from "./caller";
@@ -130,7 +131,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   });
   orca.events.on("workspace.removed", (payload: { workspaceId: string; path: string }) => {
     void (async () => {
-      for (const lead of store.leads()) if (lead.path === payload.path && !lead.endedAt) await endLead(lead.terminalId, "gone");
+      for (const lead of store.leads()) if (!lead.endedAt && inWorkspace(lead, payload)) await endLead(lead.terminalId, "gone");
     })();
   });
 
