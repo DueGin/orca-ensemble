@@ -8,16 +8,21 @@ import { createRun } from "../src/shared/collab";
 import { checkTeam, type Team } from "../src/shared/team";
 import { OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
-import { writeAtomic } from "../src/worker/files";
+import { readJsonOrSetAside, writeAtomic } from "../src/worker/files";
 import { adoptEarlierState } from "../src/worker/migrate";
 import { Store, type LeadSession, type PlannerJob } from "../src/worker/store";
 
-/** How many renames fail first, as on Windows while another program holds the file. */
-const held = vi.hoisted(() => ({ times: 0 }));
+/** How many renames and reads fail first, as on Windows while another program holds the file. */
+const held = vi.hoisted(() => ({ times: 0, reads: 0 }));
 vi.mock("node:fs/promises", async (original) => {
   const real = await original<typeof import("node:fs/promises")>();
   return {
     ...real,
+    readFile: async (...args: Parameters<typeof real.readFile>) => {
+      if (held.reads <= 0) return real.readFile(...args);
+      held.reads -= 1;
+      throw Object.assign(new Error("EBUSY: resource busy or locked, open"), { code: "EBUSY" });
+    },
     rename: async (from: string, to: string) => {
       if (held.times <= 0) return real.rename(from, to);
       held.times -= 1;
@@ -180,6 +185,7 @@ describe("writing a state file", () => {
   afterEach(() => {
     Object.defineProperty(process, "platform", platform);
     held.times = 0;
+    held.reads = 0;
   });
 
   it("waits on Windows for a file another program holds for a moment", async () => {
@@ -188,6 +194,14 @@ describe("writing a state file", () => {
     await writeAtomic(join(root, "a.json"), "new");
     expect(readFileSync(join(root, "a.json"), "utf8")).toBe("new");
     expect(leftovers()).toEqual([]);
+  });
+
+  it("is not taken for broken when it is only held while it is read", async () => {
+    on("win32");
+    writeFileSync(join(root, "a.json"), '{"kept":1}');
+    held.reads = 2;
+    expect(await readJsonOrSetAside(join(root, "a.json"))).toEqual({ kept: 1 });
+    expect(readdirSync(root).filter((name) => name.includes(".broken-"))).toEqual([]);
   });
 
   it("fails at once elsewhere, where the same error is about rights, and leaves no temporary file", async () => {
