@@ -160,6 +160,17 @@ describe("asking whether Orca has orchestration", () => {
     expect(await first).toBe(true);
     expect(calls).toHaveLength(1);
   });
+
+  it("keeps the newer adapter's answer when an older one's comes later", async () => {
+    let answerOlder = () => {};
+    const older = { rawCli: () => new Promise<void>((resolve) => { answerOlder = resolve; }) } as unknown as Parameters<typeof detectOrchestration>[0];
+    const first = detectOrchestration(older);
+    const { adapter } = stub(() => "");
+    expect(await detectOrchestration(adapter)).toBe(true);
+    answerOlder();
+    await first;
+    expect(new Orchestra(adapter, () => "term_lead").enabled()).toBe(true);
+  });
 });
 
 describe("a member's own handoff", () => {

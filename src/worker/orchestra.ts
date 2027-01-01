@@ -84,7 +84,7 @@ async function probe(adapter: OrcaAdapter): Promise<boolean> {
     answer = false;
   }
   // A session that was reset (or replaced) while the probe ran doesn't get the answer kept.
-  if (asked !== generation) return false;
+  if (asked !== generation || probing?.adapter !== adapter) return false;
   supported = answer;
   probedFor = adapter;
   return answer;
