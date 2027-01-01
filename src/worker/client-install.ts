@@ -1,8 +1,8 @@
 // How `orca-ensemble` and `agent-team` find the running plugin from any shell: the plugin writes where it listens
 // (current.json), and the commands installed in ~/.local/bin read it, so they keep working when an update moves the
 // plugin's folder.
-import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { dirname, join, win32 } from "node:path";
 import { TEAM_BIN } from "../shared/modes";
 import { currentFile } from "../shared/paths";
 import { CLIENT_BIN } from "./client";
@@ -46,6 +46,7 @@ export const CLIENT_SCRIPT = [
 
 /** The second line of every script this plugin installs: it says whose file it is, so a later run may replace it. */
 const SHIM_MARKER = "# Installed by the Ensemble plugin";
+const CMD_MARKER = "rem Installed by the Ensemble plugin";
 
 /** `value` as one POSIX shell word, so a home or plugin folder with a space still works. */
 function shellQuote(value: string): string {
@@ -96,14 +97,16 @@ function mayWriteShim(path: string): boolean {
   }
   if (!stat.isFile()) return false;
   try {
-    return (readFileSync(path, "utf8").split("\n")[1] ?? "").startsWith(SHIM_MARKER);
+    const second = readFileSync(path, "utf8").split("\n")[1] ?? "";
+    return second.startsWith(SHIM_MARKER) || second.startsWith(CMD_MARKER);
   } catch {
     return false;
   }
 }
 
 /** Writes ~/.local/bin/agent-team; returns its path, or null when something else is already there and is left alone.
- * POSIX only (Windows chats get the plugin's full path in the prompt). `fallback` is the plugin's own agent-team. */
+ * On Windows it is the command for Git Bash; PowerShell and cmd run the one beside it (see installCmdCommand).
+ * `fallback` is the plugin's own agent-team. */
 export function installAgentTeamCommand(home: string, fallback = ""): string | null {
   const dir = join(home, ".local", "bin");
   mkdirSync(dir, { recursive: true });
@@ -112,4 +115,40 @@ export function installAgentTeamCommand(home: string, fallback = ""): string | n
   writeFileSync(path, teamScript(fallback), { mode: 0o755 });
   chmodSync(path, 0o755);
   return path;
+}
+
+/** `path` as a batch file can name it in any code page: under the user's folder by `%USERPROFILE%`; null when what is
+ * left isn't ASCII, which cmd would read in the console's code page. */
+function batchPath(path: string, home: string): string | null {
+  const own = path.toLowerCase().startsWith(`${home.toLowerCase()}\\`);
+  const rest = (own ? path.slice(home.length) : path).replace(/%/g, "%%");
+  return /^[\x20-\x7e]*$/.test(rest) ? `${own ? "%USERPROFILE%" : ""}${rest}` : null;
+}
+
+/**
+ * Writes ~/.local/bin/<command>.cmd, which runs the plugin's command from PowerShell and cmd; returns its path, or null
+ * when something else is there or the plugin's path can't be written in a batch file. It is bin\<command>.cmd with this
+ * plugin's folder in it rather than a script that starts that one: a second batch file would read the arguments again,
+ * and take `^` and quotes out of them. `node` runs it where there is no Node on the PATH. The plugin writes it again
+ * when it starts, so it follows an update.
+ */
+export function installCmdCommand(home: string, pluginRoot: string, command: string, node: string): string | null {
+  const dir = join(home, ".local", "bin");
+  const path = join(dir, `${command}.cmd`);
+  const root = batchPath(win32.normalize(pluginRoot), home);
+  const runtime = batchPath(win32.normalize(node), home);
+  if (root === null || !mayWriteShim(path)) return null;
+  const text = readFileSync(join(pluginRoot, "bin", `${command}.cmd`), "utf8")
+    .replace("@echo off\r\n", () => `@echo off\r\n${CMD_MARKER} for Orca, which writes it again when it starts.\r\n`)
+    .replace("setlocal\r\n", () => `setlocal\r\n${runtime === null ? "" : `if not defined AGENT_TEAM_NODE set "AGENT_TEAM_NODE=${runtime}"\r\n`}`)
+    .replace("%~dp0..", () => root);
+  mkdirSync(dir, { recursive: true });
+  // cmd reads a batch file while it runs it: one that is the same is left alone.
+  if (!existsSync(path) || readFileSync(path, "utf8") !== text) writeFileSync(path, text);
+  return path;
+}
+
+/** Writes the .cmd of `orca-ensemble` again when the user installed it, so it follows the plugin to this version. */
+export function refreshClientCmd(home: string, pluginRoot: string, node: string): void {
+  if (existsSync(join(home, ".local", "bin", `${CLIENT_BIN}.cmd`))) installCmdCommand(home, pluginRoot, CLIENT_BIN, node);
 }

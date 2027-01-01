@@ -398,14 +398,15 @@ export function modeChangedPrompt(mode: TeamMode | null, configured: TeamMode): 
 
 /**
  * What a chat needs and a terminal gets from its launch hook: chats have no PATH from the launch hook, so the plugin
- * installs `agent-team` in ~/.local/bin (the stable `shim`) and the first message names it; without a shim (as on
- * Windows) it falls back to the plugin's full path. The team's messages arrive as Orca mail (answer them with
- * agent-team, not Orca's reply). On Windows a chat's shell can be PowerShell (Codex) or cmd, which can't run the
- * extensionless script (#31): it gets the `.cmd` beside it.
+ * installs `agent-team` in ~/.local/bin (the stable `shim`) and the first message names it; without a shim it falls back
+ * to the plugin's full path. The team's messages arrive as Orca mail (answer them with agent-team, not Orca's reply).
+ * On Windows ~/.local/bin is seldom on the PATH, and a chat's shell can be PowerShell (Codex) or cmd, which can't run
+ * the extensionless script (#31): the message names the full path for each shell, the `.cmd` beside the script included.
  */
 export function chatNote(bin: string, shim: string | null = null): string {
+  const at = shim ?? bin;
   const run = isWindowsPath(bin)
-    ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请按你的 shell 用对应的完整路径调用：`, `  '${bin}' status          （Git Bash、sh）`, `  & '${bin}.cmd' status    （PowerShell）`, `  "${bin}.cmd" status      （cmd）`]
+    ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请按你的 shell 用对应的完整路径调用：`, `  '${at}' status          （Git Bash、sh）`, `  & '${at}.cmd' status    （PowerShell）`, `  "${at}.cmd" status      （cmd）`]
     : shim
       ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行。团队命令直接用 \`${TEAM_BIN}\`（插件已安装；如果你的 shell 找不到它，就用 \`'${shim}'\`）。`]
       : [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请用完整路径调用：`, `  '${bin}' status`];

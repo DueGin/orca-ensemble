@@ -13,7 +13,7 @@ import type { AppState } from "../shared/views";
 import { OrcaAdapter, type OrcaWorker } from "./adapter";
 import { createApi } from "./api";
 import { CLIENT_BIN, handleClient } from "./client";
-import { installAgentTeamCommand, installClientCommand, removeCurrent, writeCurrent } from "./client-install";
+import { installAgentTeamCommand, installClientCommand, installCmdCommand, refreshClientCmd, removeCurrent, writeCurrent } from "./client-install";
 import { endLead, handleShim, initCollaboration, lastMessage, noteAgentWorking, onAgentStatus, reapGonePlanners, startSweep } from "./collab";
 import { onAgentLaunch, onAgentPrompt, type HookDeps } from "./hooks";
 import { listenRetrying, listenWhenFree, privateSocketFolder } from "./listen";
@@ -47,17 +47,22 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   await store.load();
   adapter.consumePendingLaunch = (id) => store.takeLaunch(id);
   // A chat has no PATH from the launch hook: give its first message a stable command to name. Best effort: without the
-  // shim (or on Windows), chats get the plugin's full path instead. The shim also carries this plugin's own agent-team,
-  // so a chat works for the moment a reload or update keeps current.json away.
+  // shim, chats get the plugin's full path instead. The shim also carries this plugin's own agent-team, so a chat works
+  // for the moment a reload or update keeps current.json away. On Windows it is two files, one for Git Bash and a .cmd
+  // for PowerShell and cmd, and chats are told of them only when both are there.
   const teamBin = join(pluginRoot, "bin", TEAM_BIN);
+  const installTeamShim = (): string | null => {
+    const shim = installAgentTeamCommand(homedir(), teamBin);
+    if (process.platform !== "win32" || !shim) return shim;
+    return installCmdCommand(homedir(), pluginRoot, TEAM_BIN, process.execPath) && shim;
+  };
   let teamShim: string | null = null;
-  if (process.platform !== "win32") {
-    try {
-      teamShim = installAgentTeamCommand(homedir(), teamBin);
-      if (!teamShim) orca.log(`leaving ${join(homedir(), ".local", "bin", TEAM_BIN)} alone: it is not the Ensemble plugin's shim, so chats use the full path`);
-    } catch (error) {
-      orca.log(`installing agent-team in ~/.local/bin: ${String(error)}`);
-    }
+  try {
+    teamShim = installTeamShim();
+    if (!teamShim) orca.log(`leaving ${join(homedir(), ".local", "bin", TEAM_BIN)} alone: it is not the Ensemble plugin's shim, so chats use the full path`);
+    if (process.platform === "win32") refreshClientCmd(homedir(), pluginRoot, process.execPath);
+  } catch (error) {
+    orca.log(`installing agent-team in ~/.local/bin: ${String(error)}`);
   }
   initCollaboration(adapter, store, (lead) => teamOfLead(orca, lead), teamBin, teamShim, async () => (await settings()).runTitleInTabs);
   const problems: string[] = [];
@@ -177,19 +182,19 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     let path: string;
     try {
       path = installClientCommand(homedir());
+      // PowerShell and cmd can't run the script: they get a .cmd beside it.
+      if (process.platform === "win32") path = installCmdCommand(homedir(), pluginRoot, CLIENT_BIN, process.execPath) ?? path;
     } catch (error) {
       return inLanguage(lang, `Could not install the command: ${String(error)}`, `安装失败：${String(error)}`, `安裝失敗：${String(error)}`);
     }
     // The team shim is a second, best-effort file: its failure must not report the command itself as not installed.
     let team: string | null = null;
     let teamProblem: string | null = null;
-    if (process.platform !== "win32") {
-      try {
-        team = installAgentTeamCommand(homedir(), join(pluginRoot, "bin", TEAM_BIN));
-        if (!team) teamProblem = inLanguage(lang, "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).", "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。", "沒有改動已有的 ~/.local/bin/agent-team（它不是本外掛的 shim）。");
-      } catch (error) {
-        teamProblem = inLanguage(lang, `agent-team was not installed: ${String(error)}.`, `agent-team 未安装：${String(error)}。`, `agent-team 未安裝：${String(error)}。`);
-      }
+    try {
+      team = installTeamShim();
+      if (!team) teamProblem = inLanguage(lang, "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).", "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。", "沒有改動已有的 ~/.local/bin/agent-team（它不是本外掛的 shim）。");
+    } catch (error) {
+      teamProblem = inLanguage(lang, `agent-team was not installed: ${String(error)}.`, `agent-team 未安装：${String(error)}。`, `agent-team 未安裝：${String(error)}。`);
     }
     const installed = inLanguage(lang, `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`, `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`, `已安裝 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或終端可以執行 \`${CLIENT_BIN} help\` 來驅動團隊（需要 ~/.local/bin 在 PATH 上，否則用完整路徑）。`);
     if (!teamProblem) return installed;

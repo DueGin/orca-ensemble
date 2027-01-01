@@ -1699,7 +1699,7 @@ describe("the launch hook", () => {
   });
 
   it("keeps agent-team on PATH without returning env keys reserved by Orca", async () => {
-    const bin = join("/plugins/agent-team", "bin");
+    const bin = "/plugins/agent-team/bin";
     const event = await onAgentLaunch({ ...deps(), platform: "darwin" }, {
       agent: "opencode2", workspaceId: "p::/repo", terminalId: "t1", command: "opencode2",
       env: { PATH: "/usr/bin", ORCA_AGENT_TEAMS_SHIM_DIR: "/orca/shims", orca_context: "reserved", CUSTOM: "kept" },
