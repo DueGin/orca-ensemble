@@ -76,7 +76,7 @@ describe("asking orca-ensemble for help", () => {
     const ended: string[] = [];
     const api = { state: async () => ({ leads: [{ terminalId: "term_1", ended: false }] }), endSession: async ({ terminalId }: { terminalId: string }) => (ended.push(terminalId), { ok: true }) };
     const end = (...args: string[]) => handleClient({ command: "end", input: { args }, terminalId: null, workspaceId: null, userDataPath: null, cwd: "/", client: true }, { api } as unknown as ClientDeps);
-    for (const flag of ["--help", "-h"]) expect((await end(flag)).text).toContain("orca-ensemble end <lead>");
+    for (const flags of [["--help"], ["-h"], ["--help", "--json"]]) expect((await end(...flags)).text).toContain("orca-ensemble end <lead>");
     expect(ended).toEqual([]);
     await end();
     expect(ended).toEqual(["term_1"]);
