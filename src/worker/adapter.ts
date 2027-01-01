@@ -892,7 +892,7 @@ export class OrcaAdapter {
    */
   private async findSender(key: string, selector: string): Promise<string> {
     const known = this.senders.get(key);
-    if (known && (await this.terminalAlive(known))) return known;
+    if (known && (await this.terminalAlive(known)) && !this.refusedSenders.has(known)) return known;
     type Listed = { terminals?: (TerminalShown & { handle: string; title?: string | null })[] };
     const listed = await this.runCli<Listed>(["terminal", "list", "--worktree", selector], 15_000).catch((): Listed => ({}));
     // One just found gone, or that Orca wouldn't send from, is not taken again, whatever the list still says of it.
