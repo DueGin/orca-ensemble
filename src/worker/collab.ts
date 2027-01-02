@@ -386,7 +386,7 @@ export function launchNoteText(agent: string, note: Exclude<LaunchNote, null>, l
  */
 async function attachWorker(ctx: LeadContext, leadId: string, member: { agentId: string; title: string }, spec: MemberSpec | null, lang: PromptLanguage, task?: { title: string; spec: string }, settleIfFinished = true): Promise<{ dispatch: Dispatch | null; note: string | null }> {
   const teamRun = store.leadRun(leadId, true);
-  if (!orchestra?.enabled() || !teamRun || (teamRun.mode !== "delegation" && teamRun.mode !== "swarm")) return { dispatch: null, note: null };
+  if (!orchestra || !teamRun || (teamRun.mode !== "delegation" && teamRun.mode !== "swarm") || !(await orchestra.ready())) return { dispatch: null, note: null };
   // A reused member's earlier dispatch that never settled is closed before the new task gets its own.
   const earlier = store.member(member.agentId);
   if (earlier?.dispatchId) {
