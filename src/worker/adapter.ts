@@ -2,9 +2,8 @@
 // into a terminal of a workspace that isn't focused, launching an agent with a model and effort, mailing a chat). The
 // CLI is the one Orca ships beside the worker's own executable, aimed at the same Orca profile.
 //
-// An agent runs in a terminal or as a chat (Orca's graphical client). A chat has no terminal: it is reached by Orca's
-// orchestration mail, which Orca delivers when its current turn ends, and which needs a terminal as the sender. The
-// plugin keeps one quiet terminal per workspace for that ("Ensemble"), made when a chat first needs a message.
+// Chat delivery tries the lead's shell, then a labelled notice. Only the compatibility fallback needs a terminal.
+import { PLUGIN_MESSAGE_PREFIX } from "../shared/modes";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir, platform } from "node:os";
@@ -902,10 +901,7 @@ export class OrcaAdapter {
     return handle;
   }
 
-  /**
-   * Sends text to a chat as Orca mail: an idle chat gets it as its next message, a busy one when its turn ends. Mail
-   * needs a terminal as its sender: the workspace's Ensemble terminal. A chat that is gone refuses it.
-   */
+  /** Only a lead may send as the caller. Worker status to its coordinator can succeed without waking it. */
   async mail(handle: string, text: string): Promise<boolean> {
     // A chat that belongs to an Orca bot refuses an untyped message ("A bot takes --type question ..."); a question wakes it.
     // The bot answers a question by mail to the sender, which the plugin does not read; "question" is used only because it wakes the bot.
@@ -917,21 +913,38 @@ export class OrcaAdapter {
         await send(["--type", "question"]);
       }
     };
-    const home = this.chatHome(handle);
-    if (!home) return false;
-    const homeWorkspaceId = this.chatWorkspaceId(handle);
     const subject = (text.replace(/^\[[^\]]*\]\s*/, "").split("\n").find((line) => line.trim()) ?? "Ensemble").trim().slice(0, 80) || "Ensemble";
     // The lead is calling: the message goes out from the lead's own shell, as the lead (no sender terminal needed).
     const lead = this.chatLead(handle);
-    if (callerIs(lead)) {
+    if (lead !== handle && callerIs(lead)) {
       try {
         await botTyped((extra) => this.cliAs(lead, ["orchestration", "send", "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text, ...extra], 30_000));
         this.noteWorking(handle);
         return true;
       } catch {
-        // Fall back to the workspace's sender terminal below.
+        // The caller may be sandboxed or its command may have ended.
       }
     }
+    // Prefix even free-form "say" text so it cannot confirm a brief as user input.
+    const notice = text.startsWith(PLUGIN_MESSAGE_PREFIX) ? text : PLUGIN_MESSAGE_PREFIX + " " + text;
+    try {
+      const reply = await this.runCli(["agent", "send", `orca_session_id:${chatSessionId(handle)}`, notice], 30_000);
+      if (reply?.status === "accepted") {
+        this.noteWorking(handle);
+        return true;
+      }
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "session_not_found" || code === "session_closed") {
+        this.goneChats.add(handle);
+        return false;
+      }
+      if (!this.chatHome(handle)) console.error(`[ensemble] notice failed (${code ?? "unknown"}): ${(error as Error).message}`);
+    }
+    // Older Orca versions and chats that refuse direct input still have typed mail.
+    const home = this.chatHome(handle);
+    if (!home) return false;
+    const homeWorkspaceId = this.chatWorkspaceId(handle);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const from = await this.sender(home, homeWorkspaceId);
       try {
