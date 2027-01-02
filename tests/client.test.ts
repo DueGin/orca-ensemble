@@ -121,7 +121,7 @@ describe("orca-ensemble's arguments", () => {
 describe("starting a team session", () => {
   it("documents and forwards the Traditional Chinese language override", async () => {
     const { run, started } = harness();
-    expect((await run("help")).text).toContain("--language zh|zh-Hant|en");
+    expect((await run("help")).text).toContain("--language zh|zh-Hant|en|ru");
     const result = await run("start", "/code/app", "--team", "web", "--language", "zh-Hant", "Do it");
     expect(result.isError).toBe(false);
     expect(started).toHaveLength(1);

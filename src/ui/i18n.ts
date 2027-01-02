@@ -1,4 +1,4 @@
-// `t("flow.title")`, `t("session.round", { round: 1, rounds: 2 })`; Simplified or Traditional Chinese when Orca runs in Chinese.
+// `t("flow.title")`, `t("session.round", { round: 1, rounds: 2 })`; Simplified/Traditional Chinese or Russian when Orca runs in that language.
 import { uiLanguage } from "./orca";
 import { STRINGS } from "./strings";
 

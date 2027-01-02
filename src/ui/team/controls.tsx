@@ -403,9 +403,9 @@ export function FolderChips({ folders, onChange, invalid }: { folders: string[];
 export type LanguageChoice = "auto" | PromptLanguage;
 
 /** Each language in its own script, so it reads the same whatever the UI language. */
-export const LANGUAGE_NAMES: Record<PromptLanguage, string> = { zh: "中文（简体）", "zh-Hant": "繁體中文（台灣）", en: "English" };
+export const LANGUAGE_NAMES: Record<PromptLanguage, string> = { zh: "中文（简体）", "zh-Hant": "繁體中文（台灣）", en: "English", ru: "Русский" };
 
-/** The language choices: Orca's (unset), Chinese, Traditional Chinese, English. */
+/** The language choices: Orca's (unset), Simplified Chinese, Traditional Chinese, English, Russian. */
 export const languageOptions = (): { value: LanguageChoice; label: string }[] => [
   { value: "auto", label: t("editor.languageAuto") },
   ...PROMPT_LANGUAGES.map((value) => ({ value, label: LANGUAGE_NAMES[value] })),

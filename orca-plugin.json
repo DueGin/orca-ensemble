@@ -117,13 +117,15 @@
           "auto",
           "zh",
           "zh-Hant",
-          "en"
+          "en",
+          "ru"
         ],
         "enumLabels": [
           "Follow Orca's language",
           "中文（简体）",
           "繁體中文（台灣）",
-          "English"
+          "English",
+          "Русский"
         ],
         "default": "auto"
       },

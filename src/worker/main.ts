@@ -117,9 +117,9 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
     const briefs = store.leads().filter((lead) => lead.brief && !lead.brief.confirmedBy && !lead.endedAt).length;
     const lang = languageFromLocale(locale);
     const text = active.length
-      ? inLanguage(lang, `Teams ${active.length} · ${working} working${briefs ? ` · ${briefs} to confirm` : ""}`, `团队 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待确认` : ""}`, `團隊 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待確認` : ""}`)
-      : briefs ? (inLanguage(lang, `Teams · ${briefs} to confirm`, `团队 · ${briefs} 待确认`, `團隊 · ${briefs} 待確認`)) : inLanguage(lang, "Teams", "团队", "團隊");
-    await orca.host.call("statusBar.update", { id: "teams", text, icon: "bot", tone: attention ? "warning" : briefs ? "accent" : working ? "success" : "neutral", tooltip: inLanguage(lang, "Ensemble: open the panel", "智能体团队：打开面板", "代理團隊：開啟面板"), visible: true }).catch(() => undefined);
+      ? inLanguage(lang, `Teams ${active.length} · ${working} working${briefs ? ` · ${briefs} to confirm` : ""}`, `团队 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待确认` : ""}`, `團隊 ${active.length} · ${working} 工作中${briefs ? ` · ${briefs} 待確認` : ""}`, `Команды: ${active.length} · в работе: ${working}${briefs ? ` · ждут подтверждения: ${briefs}` : ""}`)
+      : briefs ? (inLanguage(lang, `Teams · ${briefs} to confirm`, `团队 · ${briefs} 待确认`, `團隊 · ${briefs} 待確認`, `Команды · ждут подтверждения: ${briefs}`)) : inLanguage(lang, "Teams", "团队", "團隊", "Команды");
+    await orca.host.call("statusBar.update", { id: "teams", text, icon: "bot", tone: attention ? "warning" : briefs ? "accent" : working ? "success" : "neutral", tooltip: inLanguage(lang, "Ensemble: open the panel", "智能体团队：打开面板", "代理團隊：開啟面板", "Ensemble: открыть панель"), visible: true }).catch(() => undefined);
   }
   void updateStatusBar();
 
@@ -174,7 +174,7 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
   // ----- Commands
   orca.commands.register("ensemble.openLatestReport", async () => {
     const run = store.allRuns().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-    if (!run) return inLanguage(languageFromLocale(locale), "No team run yet.", "还没有团队运行。", "還沒有團隊執行。");
+    if (!run) return inLanguage(languageFromLocale(locale), "No team run yet.", "还没有团队运行。", "還沒有團隊執行。", "Запусков команд пока нет.");
     const result = await api.openReport({ runId: run.id });
     return result.ok ? undefined : result.error;
   });
@@ -188,26 +188,26 @@ export default async function activate(orca: OrcaWorker): Promise<void> {
       if (process.platform === "win32") {
         const cmd = installCmdCommand(homedir(), pluginRoot, CLIENT_BIN, process.execPath);
         if (cmd) path = cmd;
-        else cmdProblem = inLanguage(lang, `It runs in Git Bash only: ${path}.cmd, for PowerShell and cmd, was not written (another file is there, or the plugin's path has characters a batch file can't hold).`, `它只能在 Git Bash 里运行：供 PowerShell 和 cmd 使用的 ${path}.cmd 没有写入（那里已有别的文件，或插件路径含有批处理文件无法表示的字符）。`, `它只能在 Git Bash 裡執行：供 PowerShell 和 cmd 使用的 ${path}.cmd 沒有寫入（那裡已有別的檔案，或外掛路徑含有批次檔無法表示的字元）。`);
+        else cmdProblem = inLanguage(lang, `It runs in Git Bash only: ${path}.cmd, for PowerShell and cmd, was not written (another file is there, or the plugin's path has characters a batch file can't hold).`, `它只能在 Git Bash 里运行：供 PowerShell 和 cmd 使用的 ${path}.cmd 没有写入（那里已有别的文件，或插件路径含有批处理文件无法表示的字符）。`, `它只能在 Git Bash 裡執行：供 PowerShell 和 cmd 使用的 ${path}.cmd 沒有寫入（那裡已有別的檔案，或外掛路徑含有批次檔無法表示的字元）。`, `Работает только в Git Bash: файл ${path}.cmd для PowerShell и cmd не записан (там уже есть другой файл или путь к плагину содержит недопустимые для .cmd символы).`);
       }
     } catch (error) {
-      return inLanguage(lang, `Could not install the command: ${String(error)}`, `安装失败：${String(error)}`, `安裝失敗：${String(error)}`);
+      return inLanguage(lang, `Could not install the command: ${String(error)}`, `安装失败：${String(error)}`, `安裝失敗：${String(error)}`, `Не удалось установить команду: ${String(error)}`);
     }
     // The team shim is a second, best-effort file: its failure must not report the command itself as not installed.
     let team: string | null = null;
     let teamProblem: string | null = null;
     try {
       team = installTeamShim();
-      if (!team) teamProblem = inLanguage(lang, "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).", "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。", "沒有改動已有的 ~/.local/bin/agent-team（它不是本外掛的 shim）。");
+      if (!team) teamProblem = inLanguage(lang, "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).", "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。", "沒有改動已有的 ~/.local/bin/agent-team（它不是本外掛的 shim）。", "Существующий файл ~/.local/bin/agent-team не изменён (он создан не этим плагином).");
     } catch (error) {
-      teamProblem = inLanguage(lang, `agent-team was not installed: ${String(error)}.`, `agent-team 未安装：${String(error)}。`, `agent-team 未安裝：${String(error)}。`);
+      teamProblem = inLanguage(lang, `agent-team was not installed: ${String(error)}.`, `agent-team 未安装：${String(error)}。`, `agent-team 未安裝：${String(error)}。`, `agent-team не установлен: ${String(error)}.`);
     }
-    const installed = inLanguage(lang, `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`, `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`, `已安裝 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或終端可以執行 \`${CLIENT_BIN} help\` 來驅動團隊（需要 ~/.local/bin 在 PATH 上，否則用完整路徑）。`);
+    const installed = inLanguage(lang, `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`, `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`, `已安裝 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或終端可以執行 \`${CLIENT_BIN} help\` 來驅動團隊（需要 ~/.local/bin 在 PATH 上，否則用完整路徑）。`, `Установлено: ${path}${team ? ` и ${team}` : ""}. Другие агенты и оболочки могут вызывать \`${CLIENT_BIN} help\` для управления командами (если ~/.local/bin добавлен в PATH, либо по полному пути).`);
     return [installed, cmdProblem, teamProblem].filter(Boolean).join(isChinese(lang) ? "" : " ");
   });
   orca.commands.register("ensemble.startHere", async () => {
     await orca.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => undefined);
-    return inLanguage(languageFromLocale(locale), "Pick a team in the Ensemble panel on the right and start. You can also begin a new agent's first prompt with @team.", "在右侧「智能体团队」面板里选择团队并开始。也可以在新 agent 的第一条消息开头写 @team。", "在右側「代理團隊」面板裡選擇團隊並開始。也可以在新 agent 的第一條訊息開頭寫 @team。");
+    return inLanguage(languageFromLocale(locale), "Pick a team in the Ensemble panel on the right and start. You can also begin a new agent's first prompt with @team.", "在右侧「智能体团队」面板里选择团队并开始。也可以在新 agent 的第一条消息开头写 @team。", "在右側「代理團隊」面板裡選擇團隊並開始。也可以在新 agent 的第一條訊息開頭寫 @team。", "Выберите команду на панели Ensemble справа и запустите её. Также можно начать первый промпт нового агента с @team.");
   });
 
   // ----- The agents' `agent-team` command

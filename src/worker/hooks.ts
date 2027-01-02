@@ -127,7 +127,10 @@ export async function nativeLead(deps: HookDeps, input: { terminalId: string; wo
     const traditional = input.directive.name
       ? `找不到名為「${input.directive.name}」的團隊或預設組態；協調者將使用一位候選成員 ${input.agent}。`
       : "未選擇團隊（此專案沒有唯一的團隊檔案，也沒有預設團隊）；協調者將使用一位候選成員。";
-    note = inLanguage(language, english, simplified, traditional);
+    const russian = input.directive.name
+      ? `Команда или пресет «${input.directive.name}» не найдены; координатор будет работать с одним кандидатом: ${input.agent}.`
+      : "Команда не выбрана (в проекте нет единственного файла команды и не задана команда по умолчанию); координатор будет работать с одним кандидатом.";
+    note = inLanguage(language, english, simplified, traditional, russian);
   }
   const parts = workspaceParts(input.workspaceId);
   const session: LeadSession = {
