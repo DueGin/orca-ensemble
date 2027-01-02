@@ -209,7 +209,9 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
   const { api } = deps;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = deps.now ?? Date.now;
-  const command = request.command.trim().toLowerCase();
+  // `end --help` asks what it does; without a lead named, it would end the only session open.
+  const asked = (request.input as { args?: unknown } | null)?.args;
+  const command = Array.isArray(asked) && asked.every((word) => String(word).startsWith("-")) && asked.some((word) => word === "--help" || word === "-h") ? "help" : request.command.trim().toLowerCase();
   const { words, flags } = parseArgs(request.input);
 
   const leads = async () => (await api.state()).leads;
