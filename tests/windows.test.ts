@@ -13,6 +13,7 @@ import { createApi } from "../src/worker/api";
 import { onAgentLaunch, onAgentPrompt, shellQuote, shellWords, takeHookLaunchNote, windowsProgram, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
 import { Store } from "../src/worker/store";
+import { inWorkspace } from "../src/shared/path-compare";
 import { baseName, commandLineTooLong, dataDir, isWslPath, orcaCliName, rootKey, socketPath } from "../src/shared/paths";
 import type { AppState, ProjectView } from "../src/shared/views";
 import { projectOfFocus } from "../src/ui/team/project";
@@ -409,6 +410,22 @@ describe("the project the start dialog picks", () => {
     expect(projectOfFocus([posixA, project("B", "/src/a\\b")], focus("/src/a\\b/feature", null))?.id).toBe("B");
     expect(projectOfFocus([posixA, project("B", "/Src/B")], focus("/src/b/feature", null))?.id).toBe("A");
     expect(projectOfFocus([project("R", "/"), project("B", "/src/b")], focus("/src/b/feature", null))?.id).toBe("B");
+  });
+});
+
+describe("the sessions of a workspace Orca removed", () => {
+  const one = "p::C:\\notes::workspace:00000000-0000-4000-8000-000000000001";
+  const two = "p::C:\\notes::workspace:00000000-0000-4000-8000-000000000002";
+
+  it("are those in its folder, however the path is spelled", () => {
+    expect(inWorkspace({ workspaceId: null, path: "C:\\wt\\feature" }, { workspaceId: "p::C:/wt/feature", path: "c:/wt/feature/" })).toBe(true);
+    expect(inWorkspace({ workspaceId: null, path: "C:\\wt\\feature\\src" }, { path: "C:\\wt\\feature" })).toBe(false);
+    expect(inWorkspace({ workspaceId: null, path: "/wt/Feature" }, { path: "/wt/feature" })).toBe(false);
+  });
+
+  it("don't include those of another folder workspace on the same folder", () => {
+    expect(inWorkspace({ workspaceId: one, path: "C:\\notes" }, { workspaceId: one, path: "C:\\notes" })).toBe(true);
+    expect(inWorkspace({ workspaceId: two, path: "C:\\notes" }, { workspaceId: one, path: "C:\\notes" })).toBe(false);
   });
 });
 
