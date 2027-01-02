@@ -2,8 +2,9 @@
 // Now every installed version shares one folder (see dataDir); on its first start there it takes in what the versions
 // Orca still keeps beside it left in theirs, once each.
 import { mkdirSync } from "node:fs";
-import { readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { readJsonOrSetAside, writeAtomic } from "./files";
 
 const SECTIONS = ["leads", "members", "launches", "planners"] as const;
 type Index = Record<(typeof SECTIONS)[number], Record<string, unknown>>;
@@ -21,12 +22,6 @@ function parse<T>(text: string): T | null {
 
 const readText = (file: string) => readFile(file, "utf8").catch(() => "");
 const readJson = async <T,>(file: string): Promise<T | null> => parse<T>(await readText(file));
-
-async function writeAtomic(file: string, text: string): Promise<void> {
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temp, text);
-  await rename(temp, file);
-}
 
 const modified = (file: string) => stat(file).then((info) => info.mtimeMs, () => 0);
 
@@ -47,7 +42,7 @@ export async function adoptEarlierState(dir: string, earlier: readonly string[])
   if (!found.length) return [];
   found.sort((a, b) => b.at - a.at);
 
-  const index: Index = { leads: {}, members: {}, launches: {}, planners: {}, ...(await readJson<Partial<Index>>(join(dir, "index.json"))) };
+  const index: Index = { leads: {}, members: {}, launches: {}, planners: {}, ...(await readJsonOrSetAside<Partial<Index>>(join(dir, "index.json"))) };
   for (const { folder } of found) {
     const theirs = await readJson<Partial<Index>>(join(folder, "index.json"));
     for (const section of SECTIONS) {
