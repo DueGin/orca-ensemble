@@ -117,7 +117,7 @@ function orcaCli() {
 function runOrca(args, timeoutMs) {
   return new Promise((resolve) => {
     try {
-      (0, import_node_child_process.execFile)(orcaCli(), [...args, "--json"], { env: process.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+      (0, import_node_child_process.execFile)(orcaCli(), [...args, "--json"], { env: process.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
         let parsed = null;
         try {
           const text = String(stdout).trim();
@@ -161,10 +161,15 @@ function readStdin(waitMs) {
     process.stdin.on("error", finish);
   });
 }
+function helpAsked(args) {
+  const flag = (arg) => arg === "--help" || arg === "-h";
+  if (args.length === 1 && flag(args[0])) return ["help"];
+  if (args.length === 2 && flag(args[1])) return ["help", ...flag(args[0]) || args[0] === "help" ? [] : [args[0]]];
+  return null;
+}
 async function main() {
   const args = process.argv.slice(2);
-  const command = args[0] ?? "help";
-  const rest = args.slice(1);
+  const [command, ...rest] = helpAsked(args) ?? [args[0] ?? "help", ...args.slice(1)];
   let input = {};
   let problem = null;
   const parse = (text) => {
