@@ -1,8 +1,8 @@
 // Windows: Orca ships its CLI there as `resources\bin\orca.exe` (a native launcher, not a shell script), Node serves
 // local sockets as named pipes, PATH is split by `;` under a key of any case, and workspaces can be in WSL.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runOrca } from "../src/cli/orca-cli";
 import { cliBeside, cliCommand, cliFromEnv, cliInResources, cliMissing, terminalGone, cliOnPath, listModelsCommand, OrcaAdapter, type OrcaWorker } from "../src/worker/adapter";
 import { createApi } from "../src/worker/api";
+import { installCmdCommand, refreshClientCmd } from "../src/worker/client-install";
 import { onAgentLaunch, onAgentPrompt, shellQuote, shellWords, takeHookLaunchNote, windowsProgram, type HookDeps } from "../src/worker/hooks";
 import { listenRetrying } from "../src/worker/listen";
 import { Store } from "../src/worker/store";
@@ -19,6 +20,7 @@ import type { AppState, ProjectView } from "../src/shared/views";
 import { projectOfFocus } from "../src/ui/team/project";
 import * as enPrompts from "../src/shared/prompt";
 import * as zhPrompts from "../src/shared/prompt-zh";
+import * as zhHantPrompts from "../src/shared/prompt-zh-hant";
 
 const worker: OrcaWorker = {
   api: { major: 1, minor: 9 },
@@ -140,7 +142,7 @@ describe("finding Orca's CLI", () => {
     mkdirSync(bin, { recursive: true });
     const cli = join(bin, "orca");
     writeFileSync(cli, "");
-    expect(cliOnPath({ PATH: `/usr/bin:${bin}` }, "linux")).toBe(cli);
+    expect(cliOnPath({ PATH: ["/usr/bin", bin].join(delimiter) }, "linux")).toBe(cli);
     expect(cliOnPath({ PATH: bin }, "win32")).toBeNull();
     expect(cliOnPath({ PATH: "/nonexistent-orca-path" }, "darwin")).toBeNull();
   });
@@ -542,11 +544,18 @@ describe("the program an OpenCode command runs on Windows", () => {
 // "How do you want to open this file?". A `.cmd` beside it is what those shells find for `agent-team` (PATHEXT).
 describe("agent-team in PowerShell and cmd", () => {
   const pluginRoot = join(__dirname, "..");
-  const script = () => readFileSync(join(pluginRoot, "bin", "agent-team.cmd"), "utf8");
+  const script = (command = "agent-team") => readFileSync(join(pluginRoot, "bin", `${command}.cmd`), "utf8");
 
-  it("ships bin\\agent-team.cmd beside the shell script, for PATHEXT to find", () => {
-    const pathext = ".COM;.EXE;.BAT;.CMD".split(";").map((ext) => `agent-team${ext.toLowerCase()}`);
-    expect(readdirSync(join(pluginRoot, "bin")).filter((name) => pathext.includes(name.toLowerCase()))).toEqual(["agent-team.cmd"]);
+  it("ships a .cmd beside each shell script, for PATHEXT to find", () => {
+    for (const command of ["agent-team", "orca-ensemble"]) {
+      const pathext = ".COM;.EXE;.BAT;.CMD".split(";").map((ext) => `${command}${ext.toLowerCase()}`);
+      expect(readdirSync(join(pluginRoot, "bin")).filter((name) => pathext.includes(name.toLowerCase()))).toEqual([`${command}.cmd`]);
+    }
+  });
+
+  it("runs orca-ensemble the way it runs agent-team", () => {
+    const code = (text: string) => text.split("\r\n").filter((line) => !line.startsWith("rem ")).join("\n");
+    expect(code(script("orca-ensemble"))).toBe(code(script()).replaceAll("agent-team", "orca-ensemble"));
   });
 
   it("runs the same command as the shell script: dist/agent-team.cjs on Node, else on Orca's runtime as Node", () => {
@@ -596,7 +605,62 @@ describe("agent-team in PowerShell and cmd", () => {
       expect(note).toContain(`& '${bin}.cmd' status`);
       expect(note).toContain(`"${bin}.cmd" status`);
     }
+    // The stable command, once the plugin installed it: the version's folder goes two updates later.
+    const shim = "C:\\Users\\me\\.local\\bin\\agent-team";
+    for (const note of [enPrompts.chatNote(bin, shim), zhPrompts.chatNote(bin, shim), zhHantPrompts.chatNote(bin, shim)]) {
+      expect(note).toContain(`'${shim}' status`);
+      expect(note).toContain(`& '${shim}.cmd' status`);
+      expect(note).not.toContain(bin);
+    }
     // macOS and Linux chats keep the one form.
     for (const note of [enPrompts.chatNote("/plugins/ensemble/bin/agent-team"), zhPrompts.chatNote("/plugins/ensemble/bin/agent-team")]) expect(note).not.toContain(".cmd");
+  });
+});
+
+describe("the commands installed in ~/.local/bin for PowerShell and cmd", () => {
+  const plugin = (name = "plugin 100%") => {
+    const folder = join(root, name);
+    mkdirSync(join(folder, "bin"), { recursive: true });
+    mkdirSync(join(folder, "dist"));
+    for (const command of ["agent-team", "orca-ensemble"]) {
+      writeFileSync(join(folder, "bin", `${command}.cmd`), readFileSync(join(__dirname, "..", "bin", `${command}.cmd`)));
+      writeFileSync(join(folder, "dist", `${command}.cjs`), `process.stdout.write(JSON.stringify([${JSON.stringify(name)}, process.env.AGENT_TEAM_NODE, ...process.argv.slice(2)])); process.exitCode = 3;`);
+    }
+    return folder;
+  };
+  const installed = (command: string) => join(root, ".local", "bin", `${command}.cmd`);
+
+  it.skipIf(process.platform !== "win32")("run the plugin's command with the arguments and exit code as they are", () => {
+    const path = installCmdCommand(root, plugin(), "agent-team", process.execPath)!;
+    expect(path).toBe(installed("agent-team"));
+    const env = { ...process.env, USERPROFILE: root, AGENT_TEAM_NODE: "" };
+    const ran = spawnSync("powershell.exe", ["-NoProfile", "-Command", `& '${path}' say 'a ^ b & c' ; exit $LASTEXITCODE`], { env, encoding: "utf8" });
+    expect(JSON.parse(ran.stdout)).toEqual(["plugin 100%", process.execPath, "say", "a ^ b & c"]);
+    expect(ran.status).toBe(3);
+  });
+
+  it("name folders under the user's by %USERPROFILE%, so a name cmd can't read there does no harm", () => {
+    const home = join(root, "使用者");
+    const folder = plugin(join("使用者", "orca"));
+    expect(readFileSync(installCmdCommand(home, folder, "agent-team", "C:\\Orca\\orca.exe")!, "utf8")).toMatch(/^[\x00-\x7f]*$/);
+    // Elsewhere such a path can't be written: the chats keep the plugin's full path.
+    expect(installCmdCommand(join(root, "other"), plugin("插件"), "agent-team", "C:\\Orca\\orca.exe")).toBeNull();
+  });
+
+  it("leave a file the plugin did not write, and follow the plugin to its next version", () => {
+    installCmdCommand(root, plugin("v1"), "agent-team", "node.exe");
+    installCmdCommand(root, plugin("v2"), "agent-team", "node.exe");
+    expect(readFileSync(installed("agent-team"), "utf8")).toContain("v2\\dist\\agent-team.cjs");
+    writeFileSync(installed("agent-team"), "@echo off\r\necho mine\r\n");
+    expect(installCmdCommand(root, join(root, "v1"), "agent-team", "node.exe")).toBeNull();
+    expect(readFileSync(installed("agent-team"), "utf8")).toContain("echo mine");
+  });
+
+  it("writes orca-ensemble again only where the user installed it", () => {
+    refreshClientCmd(root, plugin("v1"), "node.exe");
+    expect(existsSync(installed("orca-ensemble"))).toBe(false);
+    installCmdCommand(root, join(root, "v1"), "orca-ensemble", "node.exe");
+    refreshClientCmd(root, plugin("v2"), "node.exe");
+    expect(readFileSync(installed("orca-ensemble"), "utf8")).toContain("v2\\dist\\orca-ensemble.cjs");
   });
 });

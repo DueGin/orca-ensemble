@@ -324,7 +324,8 @@ describe("talking to a session", () => {
 });
 
 describe("the command installed in ~/.local/bin", () => {
-  it("runs the orca-ensemble of the plugin Orca runs now, with its socket and Node", async () => {
+  // These run the scripts with /bin/sh and check file modes; Windows has neither (see windows.test.ts for its commands).
+  it.skipIf(process.platform === "win32")("runs the orca-ensemble of the plugin Orca runs now, with its socket and Node", async () => {
     const { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, statSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
@@ -363,7 +364,7 @@ describe("the command installed in ~/.local/bin", () => {
     }
   });
 
-  it("leaves a file it did not write, never follows a symlink, and never runs ./agent-team", async () => {
+  it.skipIf(process.platform === "win32")("leaves a file it did not write, never follows a symlink, and never runs ./agent-team", async () => {
     const { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, symlinkSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");

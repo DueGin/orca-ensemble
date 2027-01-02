@@ -488,6 +488,8 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
   });
 
   it.each(["opencode", "opencode2"])("prepares marked %s terminal launches before Orca starts them", async (agent) => {
+    // The short first message that waits for the terminal is for macOS and Linux only (see launchPrompt).
+    const waited = process.platform === "win32" ? [] : ["terminal wait"];
     const order: string[] = [];
     const adapter = new OrcaAdapter(worker);
     adapter.prepareLaunch = async (agent, path, model) => {
@@ -499,11 +501,11 @@ describe("OpenCode's background service before an OpenCode 2 launch", () => {
       return { outcome: { kind: chat ? "structured" : "terminal", handle: chat ? "structured-agent-session-1" : "term_1" } };
     }) as never);
     await adapter.launch({ path: "/repo", agent, model: "opencode-go/deepseek-v4.1-flash", prompt: "[ensemble:L0000AB29]\nthe task", surface: "terminal" });
-    expect(order).toEqual([`prepare ${agent} /repo opencode-go/deepseek-v4.1-flash`, "agent launch", "terminal wait"]);
+    expect(order).toEqual([`prepare ${agent} /repo opencode-go/deepseek-v4.1-flash`, "agent launch", ...waited]);
     order.length = 0;
     await adapter.launch({ path: "/repo", agent: "opencode2", model: "m", prompt: "the chat task", surface: "chat" });
     await adapter.launch({ path: "/repo", agent: "claude", model: "haiku", prompt: "[ensemble:L0000AB30]\nthe task", surface: "terminal" });
-    expect(order).toEqual(["agent launch", "agent launch", "terminal wait"]);
+    expect(order).toEqual(["agent launch", "agent launch", ...waited]);
   });
 
   it("is done before a new workspace's OpenCode 2 lead starts, in the project", async () => {
