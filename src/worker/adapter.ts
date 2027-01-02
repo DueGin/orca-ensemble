@@ -259,6 +259,9 @@ export function cliCommand(cli: string, args: string[], profile: string, os: Nod
   return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
 }
 
+/** What the workspace's Ensemble terminal is called; a later worker finds it again by this title. */
+const SENDER_TITLE = "Ensemble";
+
 /** What the workspace's Ensemble terminal says it is for. */
 const SENDER_NOTE = [
   "Ensemble: this terminal carries team messages to the lead and members that run as chats.",
@@ -866,15 +869,37 @@ export class OrcaAdapter {
   /** The quiet terminal each workspace's mail to chats is sent from, by workspace id (or path when no id is known). */
   private readonly senders = new Map<string, string>();
 
+  /** Senders being looked up or made right now, by the same key: two messages at once share one terminal. */
+  private readonly findingSenders = new Map<string, Promise<string>>();
+
+  /** Terminals Orca refused to send mail from. */
+  private readonly refusedSenders = new Set<string>();
+
   /** The terminal mail to chats in the workspace at `path` comes from, made when there is none. */
-  private async sender(path: string, workspaceId?: string | null): Promise<string> {
+  private sender(path: string, workspaceId?: string | null): Promise<string> {
     const key = workspaceId ?? path;
+    const underway = this.findingSenders.get(key);
+    if (underway) return underway;
+    const found = this.findSender(key, worktreeSelector(workspaceId, path) ?? `path:${path}`).finally(() => this.findingSenders.delete(key));
+    this.findingSenders.set(key, found);
+    return found;
+  }
+
+  /**
+   * The sender this worker knows, else the one an earlier worker left open in the workspace, else a new one. Orca restarts
+   * the worker with every reload, update and start of its own, and keeps the terminal open: without the look, each of
+   * those left the workspace one more "Ensemble" tab.
+   */
+  private async findSender(key: string, selector: string): Promise<string> {
     const known = this.senders.get(key);
-    if (known && (await this.terminalAlive(known))) return known;
-    const selector = worktreeSelector(workspaceId, path) ?? `path:${path}`;
-    const created = await this.runCli<{ terminal: { handle: string } }>(["terminal", "create", "--worktree", selector, "--title", "Ensemble", "--command", senderCommand()], 60_000);
-    this.senders.set(key, created.terminal.handle);
-    return created.terminal.handle;
+    if (known && (await this.terminalAlive(known)) && !this.refusedSenders.has(known)) return known;
+    type Listed = { terminals?: (TerminalShown & { handle: string; title?: string | null })[] };
+    const listed = await this.runCli<Listed>(["terminal", "list", "--worktree", selector], 15_000).catch((): Listed => ({}));
+    // One just found gone, or that Orca wouldn't send from, is not taken again, whatever the list still says of it.
+    const left = listed.terminals?.find((row) => row.title === SENDER_TITLE && row.connected !== false && !terminalGone(row) && row.handle !== known && !this.refusedSenders.has(row.handle));
+    const handle = left?.handle ?? (await this.runCli<{ terminal: { handle: string } }>(["terminal", "create", "--worktree", selector, "--title", SENDER_TITLE, "--command", senderCommand()], 60_000)).terminal.handle;
+    this.senders.set(key, handle);
+    return handle;
   }
 
   /**
@@ -916,6 +941,7 @@ export class OrcaAdapter {
       } catch (error) {
         const code = (error as { code?: string }).code ?? "";
         if (/sender|terminal_not_found|no_active/i.test(code) && attempt === 0) {
+          this.refusedSenders.add(from);
           this.senders.delete(homeWorkspaceId ?? home);
           continue;
         }
