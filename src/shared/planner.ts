@@ -29,6 +29,14 @@ const EXAMPLE_ZH_HANT = {
   candidates: [{ name: "<簡短代號，可留空>", agent: "<agent cli>", model: "<選填的模型 id>", notes: "擅長 / 適合：…\n成本或速度：…\n不要交給它：…" }],
 };
 
+const EXAMPLE_RU = {
+  ...EXAMPLE,
+  name: "<короткое имя команды>",
+  goal: "<цель команды>",
+  roles: [{ name: "<имя роли в нижнем регистре>", agent: "<agent cli>", model: "<необязательный id модели>", folders: ["<относительный/путь>"], instructions: "<за что отвечает эта роль>" }],
+  candidates: [{ name: "<короткий тег, можно оставить пустым>", agent: "<agent cli>", model: "<необязательный id модели>", notes: "Сильные стороны / подходит для: …\nСтоимость или скорость: …\nНе поручать: …" }],
+};
+
 /**
  * The planner's first step: the agents Orca found on the host (`orca agent installed`), by id, when it could say; else
  * the known ones to look for. A team names an agent by its id, which is not always the command a shell finds (antigravity
@@ -45,6 +53,10 @@ function agentsStep(installed: readonly string[] | null, language: PromptLanguag
   if (language === "zh-Hant") {
     if (found) return `1. Orca 偵測到本機安裝了這些 agent CLI，團隊檔案的 agent 只能使用這些 id，不必再自行檢查：${found.map((agent) => label(agent, "指令")).join("、")}。`;
     return `1. 查看本機安裝了下面哪些 agent CLI，只能使用已安裝的。括號裡是它的指令，團隊檔案的 agent 寫前面的 id；依你的 shell 檢查指令是否存在（bash 用 \`command -v\`，PowerShell 用 \`Get-Command\`）：${KNOWN_AGENTS.map((agent) => label(agent, "指令")).join("、")}。`;
+  }
+  if (language === "ru") {
+    if (found) return `1. Orca нашла на этом компьютере следующие agent CLI; в поле \`agent\` файла команды можно указывать только эти id, перепроверять не нужно: ${found.map((agent) => label(agent, "команда")).join(", ")}.`;
+    return `1. Проверь, какие из этих agent CLI установлены на этом компьютере, и используй только их. В скобках указана команда оболочки, если она отличается от id для поля \`agent\`; проверяй доступность командой своей оболочки (\`command -v\` в bash, \`Get-Command\` в PowerShell): ${KNOWN_AGENTS.map((agent) => label(agent, "команда")).join(", ")}.`;
   }
   if (found) return `1. Orca found these agent CLIs on this host; a team's \`agent\` may name only these ids, and there is no need to check again: ${found.map((agent) => label(agent, "command")).join(", ")}.`;
   return `1. Check which of these agent CLIs this host has, and use only those. In parentheses is the command a shell finds, where it differs from the id a team's \`agent\` names; check it the way your shell does (\`command -v\` in bash, \`Get-Command\` in PowerShell): ${KNOWN_AGENTS.map((agent) => label(agent, "command")).join(", ")}.`;
@@ -92,6 +104,27 @@ export function plannerPrompt(goal: string, file: string, language: PromptLangua
       "- 固定角色負責專案中穩定的區域（資料夾），2 到 6 個，職責不重疊；候選成員是模型池，協調者依描述分工，2 到 4 個，能力有所差異。兩者都可以有，但不能都是空的。",
       "- model 可以留空（使用該 CLI 的預設模型）；要寫就寫該 CLI 認得的模型 id，例如 claude 的 opus / sonnet / haiku。",
       "- 文字內容（goal、instructions、notes）用繁體中文（台灣慣用語）；name、角色名稱用小寫英文。",
+    ].join("\n");
+  }
+  if (language === "ru") {
+    return [
+      "[ensemble] Спроектируй команду агентов для этого проекта и запиши её в файл команды. Командой руководит координатор; каждый участник работает в рабочем пространстве координатора со своим agent CLI и моделью.",
+      given ? `Цель: ${given}` : "Цель не задана: сначала изучи проект (README, структуру папок, основные исходники), чтобы понять, что это за проект и какие задачи ему нужны, а затем сформулируй цель сам.",
+      "",
+      "## Шаги",
+      agentsStep(installed, language),
+      `2. Запиши команду в JSON-файл ${file} (относительно текущей директории; если папки нет — создай её) строго в таком формате (ключи оставь на английском):`,
+      "```json",
+      JSON.stringify(EXAMPLE_RU, null, 2),
+      "```",
+      `3. Запусти \`agent-team check-team ${file}\` и исправляй файл, пока проверка не пройдёт без ошибок.`,
+      "4. В конце кратко (в одном-двух предложениях) опиши состав команды и выбранный режим. Другие файлы проекта не меняй.",
+      "",
+      "## Правила",
+      `- mode: "delegation" (делегирование, ${MODE_SPECS.delegation.pattern}: координатор делит запрос на независимые части, участники работают изолированно) подходит для чётко разделяемых независимых задач; "team" (команда, ${MODE_SPECS.team.pattern}: согласование брифа с пользователем, затем общая доска задач и ревью) подходит для взаимосвязанных задач, требующих общих договорённостей или уточнения требований; "swarm" (рой, ${MODE_SPECS.swarm.pattern}: участники напрямую передают работу друг другу, координатор только принимает цель и подводит итог) подходит, когда следующий шаг зависит от результата предыдущего; "auto" — координатор выбирает режим под запрос; "none" — без участников. Если цель явно не требует конкретного режима, выбирай "auto".`,
+      "- Постоянные роли отвечают за стабильные области проекта (папки): от 2 до 6, без пересечения зон ответственности. Пул кандидатов — набор моделей, которым координатор поручает задачи по описанию: от 2 до 4 с разными сильными сторонами. Можно задать одно из двух или оба варианта, но нельзя оставлять оба пустыми.",
+      "- Поле model можно оставить пустым (будет использоваться модель CLI по умолчанию); если указываешь — бери id модели, который принимает этот CLI (например, opus / sonnet / haiku для claude).",
+      "- Описательные тексты (goal, instructions, notes) пиши на русском языке; name и имена ролей — строчными латинскими буквами.",
     ].join("\n");
   }
   return [

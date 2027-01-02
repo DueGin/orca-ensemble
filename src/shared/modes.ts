@@ -101,16 +101,17 @@ export const PLUGIN_MESSAGE_PREFIX = "[ensemble]";
 /** Plugin messages from before the rename to Ensemble start with this. */
 export const LEGACY_MESSAGE_PREFIX = "[agent-team]";
 
-/** Languages the plugin writes agent instructions in; the agents reply in it too. zh-Hant is Traditional Chinese (Taiwan). */
-export const PROMPT_LANGUAGES = ["zh", "en", "zh-Hant"] as const;
+/** Languages the plugin writes agent instructions in; the agents reply in it too. zh-Hant is Traditional Chinese (Taiwan), ru is Russian. */
+export const PROMPT_LANGUAGES = ["zh", "en", "zh-Hant", "ru"] as const;
 export type PromptLanguage = (typeof PROMPT_LANGUAGES)[number];
 
 /**
  * The prompt language for an app locale: Traditional Chinese for zh-TW, zh-HK, zh-MO and zh-Hant*, Simplified Chinese
- * for any other Chinese locale, else English.
+ * for any other Chinese locale, Russian for ru*, else English.
  */
 export function languageFromLocale(locale: string | null | undefined): PromptLanguage {
   const tag = (locale ?? "").toLowerCase().replace(/_/g, "-");
+  if (/^ru(-|$)/.test(tag)) return "ru";
   if (!/^zh(-|$)/.test(tag)) return "en";
   return /^zh-(hant|tw|hk|mo)(-|$)/.test(tag) ? "zh-Hant" : "zh";
 }
@@ -124,7 +125,7 @@ export function isChinese(lang: PromptLanguage | null | undefined): boolean {
   return lang === "zh" || lang === "zh-Hant";
 }
 
-/** The text for a language, given in English, Simplified and Traditional Chinese; English when unset. */
-export function inLanguage<T>(lang: PromptLanguage | null | undefined, en: T, zh: T, zhHant: T): T {
-  return lang === "zh" ? zh : lang === "zh-Hant" ? zhHant : en;
+/** The text for a language, given in English, Simplified Chinese, Traditional Chinese and Russian; English when unset. */
+export function inLanguage<T>(lang: PromptLanguage | null | undefined, en: T, zh: T, zhHant: T, ru: T): T {
+  return lang === "zh" ? zh : lang === "zh-Hant" ? zhHant : lang === "ru" ? ru : en;
 }

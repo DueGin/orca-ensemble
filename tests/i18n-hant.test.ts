@@ -25,7 +25,7 @@ describe("Traditional Chinese language routing", () => {
 
   it("selects all three languages and preserves the English default", () => {
     for (const [lang, expected] of [["en", "English"], ["zh", "简体"], ["zh-Hant", "繁體"], [null, "English"], [undefined, "English"]] as const) {
-      expect(inLanguage(lang, "English", "简体", "繁體")).toBe(expected);
+      expect(inLanguage(lang, "English", "简体", "繁體", "Русский")).toBe(expected);
       expect(isChinese(lang)).toBe(lang === "zh" || lang === "zh-Hant");
     }
     expect(promptsFor("zh-Hant")).toBe(hant);

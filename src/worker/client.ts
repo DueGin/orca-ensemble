@@ -71,7 +71,7 @@ export const CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team
       --name <name>               name of the new team file (default: team)
       --agent <agent>             the agent CLI that plans it (default: the "Planner agent" setting, else claude)
       --model <model>             the planner's model (default: the "Planner model" setting, else the agent's own)
-      --language zh|zh-Hant|en    the language of the team file the planner writes
+      --language zh|zh-Hant|en|ru the language of the team file the planner writes
       --wait [seconds]            wait until the planner finishes (default 300 s)
   ${CLIENT_BIN} start <path> [options] <request> Start a team session on the request; prints the lead's id
       --preset <name|id>          a preset team (from \`presets\`), in this project or any other
@@ -79,7 +79,7 @@ export const CLIENT_HELP = `${CLIENT_BIN}: run tasks with an Ensemble agent team
                                   too when no team file has it. Default: the project's only team, else the
                                   "Default team" setting
       --mode auto|team|delegation|swarm|none   this session's mode (default: the team's)
-      --language zh|zh-Hant|en    the agents' language (default: the team's, else Orca's)
+      --language zh|zh-Hant|en|ru the agents' language (default: the team's, else Orca's)
       --worktree <name>           run in a new worktree of the project instead of <path> itself
       --wait [seconds]            then wait as \`wait\` does
   ${CLIENT_BIN} sessions                         Team sessions and their state
@@ -331,7 +331,7 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const mode = text(flags.mode);
       if (mode && !isTeamMode(mode)) return fail(`--mode takes ${TEAM_MODES.join(", ")}.`);
       const language = text(flags.language);
-      if (language && !isPromptLanguage(language)) return fail("--language takes zh, zh-Hant or en.");
+      if (language && !isPromptLanguage(language)) return fail("--language takes zh, zh-Hant, en or ru.");
       // The team: a preset (--preset), a team file of the project (by name or path), a preset by name, the project's
       // only team, or the "Default team" setting.
       const presetWanted = text(flags.preset);
@@ -380,7 +380,7 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where, request.cwd);
       if (!place) return fail(`Orca has no project at ${where}. Add the folder to Orca first; \`orca-ensemble projects\` lists them.`);
       const language = text(flags.language);
-      if (language && !isPromptLanguage(language)) return fail("--language takes zh, zh-Hant or en.");
+      if (language && !isPromptLanguage(language)) return fail("--language takes zh, zh-Hant, en or ru.");
       const agent = text(flags.agent);
       const model = text(flags.model);
       const name = text(flags.name) ?? "team";
