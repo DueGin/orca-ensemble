@@ -8,7 +8,7 @@ var __export = (target, all) => {
 // src/worker/main.ts
 import { chmodSync as chmodSync3, realpathSync as realpathSync2, unlinkSync as unlinkSync3 } from "node:fs";
 import { createServer } from "node:net";
-import { homedir as homedir5 } from "node:os";
+import { homedir as homedir6 } from "node:os";
 import { dirname as dirname4, join as join10 } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -95,6 +95,20 @@ function inLanguage(lang, en, zh, zhHant) {
   return lang === "zh" ? zh : lang === "zh-Hant" ? zhHant : en;
 }
 
+// src/shared/path-compare.ts
+var windowsPath = (path) => /^(?:[a-z]:[\\/]|\\\\)/i.test(path);
+function holdsPath(folder, path) {
+  if (!windowsPath(folder) && !windowsPath(path)) return path === folder || path.startsWith(`${folder}/`);
+  const [base, inside] = [folder, path].map((each) => each.replace(/\\/g, "/").toLowerCase().replace(/\/+$/, ""));
+  return inside === base || inside.startsWith(`${base}/`);
+}
+var samePath = (a, b) => holdsPath(a, b) && holdsPath(b, a);
+var INSTANCE = /::workspace:[0-9a-f-]{36}$/;
+function inWorkspace(session, removed) {
+  if (session.workspaceId && removed.workspaceId && INSTANCE.test(session.workspaceId) && INSTANCE.test(removed.workspaceId)) return session.workspaceId === removed.workspaceId;
+  return samePath(session.path, removed.path);
+}
+
 // src/shared/paths.ts
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
@@ -107,10 +121,10 @@ function folderKey(pluginRoot2, os) {
   return rootKey(os === "win32" ? pluginRoot2.toLowerCase() : pluginRoot2);
 }
 var SOCKET_MAX = 100;
-function socketPath(pluginRoot2, os = process.platform, home2 = homedir(), uid = process.getuid?.()) {
+function socketPath(pluginRoot2, os = process.platform, home = homedir(), uid = process.getuid?.()) {
   const key2 = folderKey(pluginRoot2, os);
   if (os === "win32") return `\\\\.\\pipe\\orca-ensemble-${key2}`;
-  const own2 = posix.join(home2, ".orca-ensemble", `${key2}.sock`);
+  const own2 = posix.join(home, ".orca-ensemble", `${key2}.sock`);
   return Buffer.byteLength(own2) <= SOCKET_MAX ? own2 : `/tmp/orca-ensemble-${uid ?? "user"}/${key2}.sock`;
 }
 function socketOwner(path, uid = process.getuid?.()) {
@@ -170,8 +184,8 @@ function dataDir(pluginRoot2, os = process.platform) {
 function versionDataDir(pluginRoot2, os = process.platform) {
   return join(homedir(), ".orca-ensemble", folderKey(pluginRoot2, os));
 }
-function currentFile(home2 = homedir()) {
-  return join(home2, ".orca-ensemble", "current.json");
+function currentFile(home = homedir()) {
+  return join(home, ".orca-ensemble", "current.json");
 }
 var ENV = {
   socket: "AGENT_TEAM_SOCKET",
@@ -7897,7 +7911,8 @@ function modeChangedPrompt(mode, configured) {
   return `${PLUGIN_MESSAGE_PREFIX} The user set this session's collaboration mode to ${now2}${mode === null ? " (the team's mode)" : ""}. ${MODE_LINE[now2]} Follow it from the next request; a run already in progress keeps its mode.`;
 }
 function chatNote(bin, shim = null) {
-  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path, in the form for your shell:`, `  '${bin}' status          (Git Bash, sh)`, `  & '${bin}.cmd' status    (PowerShell)`, `  "${bin}.cmd" status      (cmd)`] : shim ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat. Run the team's commands as \`${TEAM_BIN}\` (the plugin installed it; if your shell can't find it, run \`'${shim}'\`).`] : [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`, `  '${bin}' status`];
+  const at = shim ?? bin;
+  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path, in the form for your shell:`, `  '${at}' status          (Git Bash, sh)`, `  & '${at}.cmd' status    (PowerShell)`, `  "${at}.cmd" status      (cmd)`] : shim ? [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat. Run the team's commands as \`${TEAM_BIN}\` (the plugin installed it; if your shell can't find it, run \`'${shim}'\`).`] : [`${PLUGIN_MESSAGE_PREFIX} You run as an Orca chat, so \`${TEAM_BIN}\` is not on your PATH. Run it by its full path:`, `  '${bin}' status`];
   return [
     ...run,
     `Team messages from the lead or other members arrive as Orca mail (a message from "Ensemble"). Answer with \`${TEAM_BIN}\` tools, such as ${M.report}, not with \`orca orchestration reply\`.`
@@ -8302,7 +8317,8 @@ function modeChangedPrompt2(mode, configured) {
   return `${PLUGIN_MESSAGE_PREFIX} 用户把本会话的协作模式设为 ${now2}${mode === null ? "（团队配置的模式）" : ""}。${MODE_LINE2[now2]}从下一个请求开始按此执行；已在进行的运行保持原来的模式。`;
 }
 function chatNote2(bin, shim = null) {
-  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请按你的 shell 用对应的完整路径调用：`, `  '${bin}' status          （Git Bash、sh）`, `  & '${bin}.cmd' status    （PowerShell）`, `  "${bin}.cmd" status      （cmd）`] : shim ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行。团队命令直接用 \`${TEAM_BIN}\`（插件已安装；如果你的 shell 找不到它，就用 \`'${shim}'\`）。`] : [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请用完整路径调用：`, `  '${bin}' status`];
+  const at = shim ?? bin;
+  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请按你的 shell 用对应的完整路径调用：`, `  '${at}' status          （Git Bash、sh）`, `  & '${at}.cmd' status    （PowerShell）`, `  "${at}.cmd" status      （cmd）`] : shim ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行。团队命令直接用 \`${TEAM_BIN}\`（插件已安装；如果你的 shell 找不到它，就用 \`'${shim}'\`）。`] : [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（图形界面）方式运行，\`${TEAM_BIN}\` 不在你的 PATH 里，请用完整路径调用：`, `  '${bin}' status`];
   return [
     ...run,
     `协调器和其他成员的消息会以 Orca 邮件的形式送达（发件人是「Ensemble」）。请用 \`${TEAM_BIN}\` 的工具回复，例如 ${M2.report}，不要用 \`orca orchestration reply\`。`
@@ -8708,7 +8724,8 @@ function modeChangedPrompt3(mode, configured) {
   return `${PLUGIN_MESSAGE_PREFIX} 使用者把這個工作階段的協作模式設為 ${now2}${mode === null ? "（團隊設定的模式）" : ""}。${MODE_LINE3[now2]}從下一個請求開始依此進行；已在進行的執行維持原本的模式。`;
 }
 function chatNote3(bin, shim = null) {
-  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（圖形介面）方式執行，\`${TEAM_BIN}\` 不在你的 PATH 裡，請依你的 shell 用對應的完整路徑呼叫：`, `  '${bin}' status          （Git Bash、sh）`, `  & '${bin}.cmd' status    （PowerShell）`, `  "${bin}.cmd" status      （cmd）`] : shim ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（圖形介面）方式執行。團隊指令直接用 \`${TEAM_BIN}\`（外掛已安裝；如果你的 shell 找不到它，就用 \`'${shim}'\`）。`] : [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（圖形介面）方式執行，\`${TEAM_BIN}\` 不在你的 PATH 裡，請用完整路徑呼叫：`, `  '${bin}' status`];
+  const at = shim ?? bin;
+  const run = isWindowsPath(bin) ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（圖形介面）方式執行，\`${TEAM_BIN}\` 不在你的 PATH 裡，請依你的 shell 用對應的完整路徑呼叫：`, `  '${at}' status          （Git Bash、sh）`, `  & '${at}.cmd' status    （PowerShell）`, `  "${at}.cmd" status      （cmd）`] : shim ? [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（圖形介面）方式執行。團隊指令直接用 \`${TEAM_BIN}\`（外掛已安裝；如果你的 shell 找不到它，就用 \`'${shim}'\`）。`] : [`${PLUGIN_MESSAGE_PREFIX} 你以 Orca 聊天（圖形介面）方式執行，\`${TEAM_BIN}\` 不在你的 PATH 裡，請用完整路徑呼叫：`, `  '${bin}' status`];
   return [
     ...run,
     `協調者和其他成員的訊息會以 Orca 郵件的形式送達（寄件者是「Ensemble」）。請用 \`${TEAM_BIN}\` 的工具回覆，例如 ${M3.report}，不要用 \`orca orchestration reply\`。`
@@ -9411,6 +9428,7 @@ function cliCommand(cli, args, profile, os = platform(), env = process.env) {
   const path = [win323.dirname(cli), win323.join(systemRoot, "System32"), systemRoot].join(";");
   return { file: cli, args, options: { env: { ...kept, PATH: path, ORCA_USER_DATA_PATH: profile }, windowsHide: true } };
 }
+var SENDER_TITLE = "Ensemble";
 var SENDER_NOTE = [
   "Ensemble: this terminal carries team messages to the lead and members that run as chats.",
   "Keep it open while a team works; closing it is safe, it comes back when needed.",
@@ -9945,15 +9963,32 @@ ${model ?? ""}`;
   // ----- Mail to chats
   /** The quiet terminal each workspace's mail to chats is sent from, by workspace id (or path when no id is known). */
   senders = /* @__PURE__ */ new Map();
+  /** Senders being looked up or made right now, by the same key: two messages at once share one terminal. */
+  findingSenders = /* @__PURE__ */ new Map();
+  /** Terminals Orca refused to send mail from. */
+  refusedSenders = /* @__PURE__ */ new Set();
   /** The terminal mail to chats in the workspace at `path` comes from, made when there is none. */
-  async sender(path, workspaceId) {
+  sender(path, workspaceId) {
     const key2 = workspaceId ?? path;
+    const underway = this.findingSenders.get(key2);
+    if (underway) return underway;
+    const found = this.findSender(key2, worktreeSelector(workspaceId, path) ?? `path:${path}`).finally(() => this.findingSenders.delete(key2));
+    this.findingSenders.set(key2, found);
+    return found;
+  }
+  /**
+   * The sender this worker knows, else the one an earlier worker left open in the workspace, else a new one. Orca restarts
+   * the worker with every reload, update and start of its own, and keeps the terminal open: without the look, each of
+   * those left the workspace one more "Ensemble" tab.
+   */
+  async findSender(key2, selector) {
     const known = this.senders.get(key2);
-    if (known && await this.terminalAlive(known)) return known;
-    const selector = worktreeSelector(workspaceId, path) ?? `path:${path}`;
-    const created = await this.runCli(["terminal", "create", "--worktree", selector, "--title", "Ensemble", "--command", senderCommand()], 6e4);
-    this.senders.set(key2, created.terminal.handle);
-    return created.terminal.handle;
+    if (known && await this.terminalAlive(known) && !this.refusedSenders.has(known)) return known;
+    const listed = await this.runCli(["terminal", "list", "--worktree", selector], 15e3).catch(() => ({}));
+    const left = listed.terminals?.find((row) => row.title === SENDER_TITLE && row.connected !== false && !terminalGone(row) && row.handle !== known && !this.refusedSenders.has(row.handle));
+    const handle = left?.handle ?? (await this.runCli(["terminal", "create", "--worktree", selector, "--title", SENDER_TITLE, "--command", senderCommand()], 6e4)).terminal.handle;
+    this.senders.set(key2, handle);
+    return handle;
   }
   /**
    * Sends text to a chat as Orca mail: an idle chat gets it as its next message, a busy one when its turn ends. Mail
@@ -9968,8 +10003,8 @@ ${model ?? ""}`;
         await send(["--type", "question"]);
       }
     };
-    const home2 = this.chatHome(handle);
-    if (!home2) return false;
+    const home = this.chatHome(handle);
+    if (!home) return false;
     const homeWorkspaceId = this.chatWorkspaceId(handle);
     const subject = (text2.replace(/^\[[^\]]*\]\s*/, "").split("\n").find((line) => line.trim()) ?? "Ensemble").trim().slice(0, 80) || "Ensemble";
     const lead = this.chatLead(handle);
@@ -9982,7 +10017,7 @@ ${model ?? ""}`;
       }
     }
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const from = await this.sender(home2, homeWorkspaceId);
+      const from = await this.sender(home, homeWorkspaceId);
       try {
         await botTyped((extra) => this.runCli(["orchestration", "send", "--from", from, "--to", `orca_session_id:${chatSessionId(handle)}`, "--subject", subject, "--body", text2, ...extra], 3e4));
         this.noteWorking(handle);
@@ -9990,7 +10025,8 @@ ${model ?? ""}`;
       } catch (error2) {
         const code = error2.code ?? "";
         if (/sender|terminal_not_found|no_active/i.test(code) && attempt === 0) {
-          this.senders.delete(homeWorkspaceId ?? home2);
+          this.refusedSenders.add(from);
+          this.senders.delete(homeWorkspaceId ?? home);
           continue;
         }
         if (code === "session_not_found" || code === "session_closed") this.goneChats.add(handle);
@@ -10326,7 +10362,7 @@ function traceTask(was, task, actor, emit, delegation = false) {
 }
 
 // src/worker/collab.ts
-import { readFile as readFile4 } from "node:fs/promises";
+import { readFile as readFile5 } from "node:fs/promises";
 import { isAbsolute as isAbsolute2, join as join6 } from "node:path";
 
 // src/worker/orchestra.ts
@@ -10337,11 +10373,30 @@ var lastSent = /* @__PURE__ */ new Map();
 function orchestrationSupported(adapter) {
   return adapter ? probedFor === adapter ? supported ?? false : false : supported ?? false;
 }
-async function detectOrchestration(adapter) {
-  if (probedFor === adapter && supported !== null) return supported;
+var probing = null;
+function detectOrchestration(adapter) {
+  if (probedFor === adapter && supported !== null) return Promise.resolve(supported);
+  if (probing?.adapter === adapter) return probing.answer;
+  const mine = { adapter, answer: probe(adapter).finally(() => {
+    if (probing === mine) probing = null;
+  }) };
+  probing = mine;
+  return mine.answer;
+}
+async function probe(adapter) {
   const asked = generation;
-  const answer = await adapter.rawCli(["orchestration", "worker-start", "--help"], 2e4).then(() => true, () => false);
-  if (asked !== generation) return false;
+  let answer;
+  try {
+    await adapter.rawCli(["orchestration", "worker-start", "--help"], 2e4);
+    answer = true;
+  } catch (error2) {
+    if (typeof error2.code !== "number") {
+      console.error(`[ensemble] Orca did not say whether it has orchestration, so it is asked again when a member starts: ${error2.message}`);
+      return false;
+    }
+    answer = false;
+  }
+  if (asked !== generation || probing?.adapter !== adapter) return false;
   supported = answer;
   probedFor = adapter;
   return answer;
@@ -10349,6 +10404,7 @@ async function detectOrchestration(adapter) {
 function resetOrchestrationSupport() {
   supported = null;
   probedFor = null;
+  probing = null;
   generation += 1;
 }
 var Orchestra = class {
@@ -10371,6 +10427,10 @@ var Orchestra = class {
   }
   enabled() {
     return orchestrationSupported(this.adapter);
+  }
+  /** Like `enabled`, but first waits for the probe under way, and asks again when the last one got no answer. */
+  ready() {
+    return detectOrchestration(this.adapter);
   }
   /** Whether Orca's orchestration holds a dispatch for this member, so it can be asked about and stopped through. */
   holds(member) {
@@ -10545,15 +10605,51 @@ var Orchestra = class {
 // src/worker/store.ts
 import { AsyncLocalStorage as AsyncLocalStorage2 } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
-import { readdir as readdir2, readFile as readFile2, rename, unlink, writeFile as writeFile2 } from "node:fs/promises";
+import { readdir as readdir2, readFile as readFile3, unlink as unlink2 } from "node:fs/promises";
 import { join as join4 } from "node:path";
+
+// src/worker/files.ts
+import { readFile as readFile2, rename, unlink, writeFile as writeFile2 } from "node:fs/promises";
+var RETRIES = 6;
+var writes = 0;
+var isHeld = (error2) => ["EPERM", "EACCES", "EBUSY"].includes(error2?.code ?? "");
+async function whenFree(work) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await work();
+    } catch (error2) {
+      if (process.platform !== "win32" || !isHeld(error2) || attempt >= RETRIES) throw error2;
+      await new Promise((resolve) => setTimeout(resolve, 25 * 2 ** attempt));
+    }
+  }
+}
+async function writeAtomic(file, text2) {
+  const temp = `${file}.${process.pid}.${Date.now()}.${writes += 1}.tmp`;
+  try {
+    await writeFile2(temp, text2);
+    await whenFree(() => rename(temp, file));
+  } catch (error2) {
+    await unlink(temp).catch(() => void 0);
+    throw error2;
+  }
+}
+async function readJsonOrSetAside(file) {
+  try {
+    const value = JSON.parse(await whenFree(() => readFile2(file, "utf8")));
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+    throw new Error("not a JSON object");
+  } catch (error2) {
+    if (error2?.code === "ENOENT") return null;
+    const aside = `${file}.broken-${Date.now()}`;
+    await whenFree(() => rename(file, aside));
+    console.error(`[ensemble] ${file} could not be read (${error2 instanceof Error ? error2.message : String(error2)}); starting without it, and keeping it as ${aside}`);
+    return null;
+  }
+}
+
+// src/worker/store.ts
 var actors = new AsyncLocalStorage2();
 var asActor = (actor, work) => actors.run(actor, work);
-async function writeAtomic(file, text2) {
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile2(temp, text2);
-  await rename(temp, file);
-}
 var MEMBER_LAUNCH_TTL_MS = 15 * 6e4;
 var LAUNCH_TTL_MS = 24 * 36e5;
 function isLaunchExpired(launch, at = Date.now()) {
@@ -10579,14 +10675,11 @@ var Store = class {
   onChange = () => void 0;
   load() {
     this.loaded ??= (async () => {
-      try {
-        this.index = { leads: {}, members: {}, launches: {}, planners: {}, ...JSON.parse(await readFile2(join4(this.dir, "index.json"), "utf8")) };
-      } catch {
-      }
+      this.index = { leads: {}, members: {}, launches: {}, planners: {}, ...await readJsonOrSetAside(join4(this.dir, "index.json")) };
       for (const name2 of await readdir2(join4(this.dir, "runs")).catch(() => [])) {
         if (!name2.endsWith(".json")) continue;
         try {
-          const run = normalizeRun(JSON.parse(await readFile2(join4(this.dir, "runs", name2), "utf8")));
+          const run = normalizeRun(JSON.parse(await readFile3(join4(this.dir, "runs", name2), "utf8")));
           this.runs.set(run.id, run);
         } catch {
         }
@@ -10652,13 +10745,32 @@ var Store = class {
     await writeAtomic(join4(this.dir, "runs", `${id}.json`), JSON.stringify(run, null, 2) + "\n");
     this.onChange(id);
   }
-  /** Forgets closed runs past the newest `keep`. */
+  /**
+   * Forgets closed runs past the newest `keep`, then ended sessions past the newest `keep` with no run left, along with
+   * their members, and finished planners past as many. The index holds them all and is rewritten on every change.
+   */
   async prune(keep = 80) {
     const closed = [...this.runs.values()].filter((run) => run.status === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     for (const run of closed.slice(keep)) {
       this.runs.delete(run.id);
-      await unlink(join4(this.dir, "runs", `${run.id}.json`)).catch(() => void 0);
+      this.queues.delete(run.id);
+      await unlink2(join4(this.dir, "runs", `${run.id}.json`)).catch(() => void 0);
     }
+    if (!this.forgettable(this.index, keep).length) return;
+    await this.updateIndex((index) => {
+      for (const { section, id } of this.forgettable(index, keep)) delete index[section][id];
+    });
+  }
+  /** The sessions, members and planners `prune` may drop. */
+  forgettable(index, keep) {
+    const past = (entries) => Object.values(entries).filter((entry) => entry.endedAt).sort((a, b) => b.endedAt.localeCompare(a.endedAt)).slice(keep).map((entry) => entry.terminalId);
+    const withRun = new Set([...this.runs.values()].map((run) => run.leadAgentId));
+    const leads = new Set(past(index.leads).filter((id) => !withRun.has(id)));
+    return [
+      ...[...leads].map((id) => ({ section: "leads", id })),
+      ...Object.values(index.members).filter((member) => leads.has(member.leadTerminalId)).map((member) => ({ section: "members", id: member.terminalId })),
+      ...past(index.planners).map((id) => ({ section: "planners", id }))
+    ];
   }
   // ----- Sessions
   lead(terminalId) {
@@ -10784,7 +10896,7 @@ var Store = class {
 var newLaunchId = () => `L${Math.floor(Math.random() * 4294967296).toString(16).padStart(8, "0").toUpperCase()}`;
 
 // src/worker/transcripts.ts
-import { readFile as readFile3 } from "node:fs/promises";
+import { readFile as readFile4 } from "node:fs/promises";
 import { homedir as homedir3 } from "node:os";
 import { join as join5 } from "node:path";
 function claudeProjectDirs(cwd) {
@@ -10802,7 +10914,7 @@ async function claudeTranscript(cwd, sessionId) {
   for (const dir of claudeProjectDirs(cwd)) {
     let raw;
     try {
-      raw = await readFile3(join5(dir, `${sessionId}.jsonl`), "utf8");
+      raw = await readFile4(join5(dir, `${sessionId}.jsonl`), "utf8");
     } catch {
       continue;
     }
@@ -10827,7 +10939,7 @@ async function claudeTurn(cwd, sessionId) {
   for (const dir of claudeProjectDirs(cwd)) {
     let raw;
     try {
-      raw = await readFile3(join5(dir, `${sessionId}.jsonl`), "utf8");
+      raw = await readFile4(join5(dir, `${sessionId}.jsonl`), "utf8");
     } catch {
       continue;
     }
@@ -11168,7 +11280,7 @@ function launchNoteText(agent, note, lang) {
 }
 async function attachWorker(ctx, leadId, member, spec, lang, task, settleIfFinished = true) {
   const teamRun = store.leadRun(leadId, true);
-  if (!orchestra?.enabled() || !teamRun || teamRun.mode !== "delegation" && teamRun.mode !== "swarm") return { dispatch: null, note: null };
+  if (!orchestra || !teamRun || teamRun.mode !== "delegation" && teamRun.mode !== "swarm" || !await orchestra.ready()) return { dispatch: null, note: null };
   const earlier = store.member(member.agentId);
   if (earlier?.dispatchId) {
     await orchestra.abandon(earlier.dispatchId).catch(() => void 0);
@@ -11827,7 +11939,7 @@ async function finishPlanner(terminalId) {
     if (delay) await sleep(delay);
     const turn = await claudeTurn(job.root, orca().agents.get(terminalId)?.sessionId ?? null);
     if (turn.found && !(turn.ended && turn.endedAt >= since)) continue;
-    const parsed = parseTeam(await readFile4(join6(job.root, job.file), "utf8").catch(() => ""));
+    const parsed = parseTeam(await readFile5(join6(job.root, job.file), "utf8").catch(() => ""));
     if (!turn.found && !parsed.ok && !workedSince(terminalId, since)) continue;
     await store.setPlanner({ ...job, status: parsed.ok ? "done" : "failed", errors: parsed.ok ? [] : parsed.errors, endedAt: now() });
     if (parsed.ok) {
@@ -13165,7 +13277,7 @@ async function handleShim(request, caller = null) {
     const given = String(request.input?.file ?? request.input?.text ?? "").trim();
     if (!given) return { isError: true, text: "Usage: agent-team check-team <path to a .team.json file>" };
     const path = isAbsolute2(given) ? given : join6(request.cwd, given);
-    const parsed2 = parseTeam(await readFile4(path, "utf8").catch(() => ""));
+    const parsed2 = parseTeam(await readFile5(path, "utf8").catch(() => ""));
     return parsed2.ok ? { isError: false, text: `OK: ${given} is a valid team (${parsed2.team.roles.length} roles, ${parsed2.team.candidates.length} candidates, mode ${parsed2.team.mode}).` } : { isError: true, text: `${given} has problems:
 ${parsed2.errors.map((error2) => `- ${error2}`).join("\n")}` };
   }
@@ -13560,6 +13672,7 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       });
       await noteLaunchAdjustment(team.lead.agent, made.note);
       await store2.updateIndex((index) => {
+        if (made.surface === "chat") delete index.launches[launchId];
         const lead = index.leads[made.terminalId];
         index.leads[made.terminalId] = { ...lead ?? { ...base, terminalId: made.terminalId, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? made.workspaceId, path: made.path, projectName: baseName(input.projectPath) };
       });
@@ -13569,8 +13682,9 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
     if (!path) throw new Error("Pick a workspace or a project.");
     const workspaceId = input.workspaceId ?? null;
     await store2.addLaunch({ id: launchId, kind: "lead", prompt, systemPrompt, lead: { ...base, workspaceId, path }, model, effort: team.lead.effort, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-    const { terminalId } = await startLead({ path, workspaceId, team, prompt: marked, chatPrompt: chatMarked });
+    const { terminalId, surface } = await startLead({ path, workspaceId, team, prompt: marked, chatPrompt: chatMarked });
     await store2.updateIndex((index) => {
+      if (surface === "chat") delete index.launches[launchId];
       const lead = index.leads[terminalId];
       index.leads[terminalId] = { ...lead ?? { ...base, terminalId, workspaceId, agentSessionId: null, createdAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null }, workspaceId: lead?.workspaceId ?? workspaceId, path, projectName: baseName(path) };
     });
@@ -13670,8 +13784,9 @@ ${prompt}`, chatPrompt: chatMarked, surface: "terminal" });
       const launchId = newLaunchId();
       const prompt = plannerPrompt(goal, file, lang, await adapter.installedAgents());
       await store2.addLaunch({ id: launchId, kind: "planner", prompt, systemPrompt: "", planner: { root, file, goal }, model: plannerModel, createdAt: (/* @__PURE__ */ new Date()).toISOString() });
-      const { terminalId } = await adapter.launch({ path: root, workspaceId, agent: plannerAgent, model: plannerModel, prompt: `[ensemble:${launchId}]
+      const { terminalId, surface } = await adapter.launch({ path: root, workspaceId, agent: plannerAgent, model: plannerModel, prompt: `[ensemble:${launchId}]
 ${prompt}`, focus: false });
+      if (surface === "chat") await store2.dropLaunch(launchId);
       if (!store2.planner(terminalId)) await store2.setPlanner({ terminalId, root, file, goal, status: "planning", errors: [], startedAt: (/* @__PURE__ */ new Date()).toISOString(), endedAt: null });
       return { terminalId, file };
     },
@@ -13781,6 +13896,8 @@ ${prompt}`, focus: false });
 
 // src/worker/client.ts
 import { realpathSync } from "node:fs";
+import { homedir as homedir4 } from "node:os";
+import { posix as posix4, win32 as win324 } from "node:path";
 var CLIENT_BIN = "orca-ensemble";
 var VALUED = /* @__PURE__ */ new Set(["team", "preset", "mode", "language", "worktree", "timeout", "name", "agent", "model"]);
 function parseArgs(input) {
@@ -13870,7 +13987,7 @@ function pickLead(leads, given) {
   if (matches.length === 1) return matches[0];
   return matches.length ? `"${given}" matches ${matches.length} sessions: ${matches.map((lead) => lead.terminalId).join(", ")}.` : `No session "${given}". \`orca-ensemble sessions\` lists them.`;
 }
-var normalized = (path) => path.replace(/\/+$/, "");
+var normalized = (path) => isWindowsPath(path) ? path.replace(/(?<!^[a-z]:)[\\/]+$/i, "") : path.replace(/\/+$/, "");
 var realOr = (path) => {
   try {
     return realpathSync(path);
@@ -13878,11 +13995,17 @@ var realOr = (path) => {
     return path;
   }
 };
-var home = () => process.env.HOME ?? "";
-var expand = (path) => path.startsWith("~/") ? `${home()}${path.slice(1)}` : path;
-function placeOf(projects, workspaces, given) {
-  const path = normalized(realOr(expand(given)));
-  const inside = (root) => path === normalized(root) || path.startsWith(`${normalized(root)}/`);
+function expand(given, cwd) {
+  const windows = process.platform === "win32" || isWindowsPath(cwd);
+  const path = windows ? win324 : posix4;
+  const parts = windows ? /^(~|\.{1,2})(?:[\\/]|$)/ : /^(~|\.{1,2})(?:\/|$)/;
+  const from = given.match(parts)?.[1];
+  if (!from) return given;
+  return from === "~" ? path.join(homedir4(), given.slice(1)) : path.resolve(cwd, given);
+}
+function placeOf(projects, workspaces, given, cwd) {
+  const path = normalized(realOr(expand(given, cwd)));
+  const inside = (root) => holdsPath(normalized(root), path);
   const workspace = workspaces.filter((row) => inside(row.path)).sort((a, b) => b.path.length - a.path.length)[0];
   const project = (workspace?.projectId ? projects.find((entry) => entry.id === workspace.projectId) : void 0) ?? projects.filter((entry) => inside(entry.path)).sort((a, b) => b.path.length - a.path.length)[0] ?? projects.find((entry) => entry.name === given);
   if (!project) return null;
@@ -13940,7 +14063,8 @@ async function handleClient(request, deps) {
   const { api } = deps;
   const sleep2 = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   const now2 = deps.now ?? Date.now;
-  const command = request.command.trim().toLowerCase();
+  const asked = request.input?.args;
+  const command = Array.isArray(asked) && asked.every((word) => String(word).startsWith("-")) && asked.some((word) => word === "--help" || word === "-h") ? "help" : request.command.trim().toLowerCase();
   const { words, flags } = parseArgs(request.input);
   const leads = async () => (await api.state()).leads;
   const lead = async (given) => pickLead(await leads(), given);
@@ -14018,7 +14142,7 @@ async function handleClient(request, deps) {
       const requestText = rest.join(" ").trim();
       if (!where || !requestText) return fail2(`Usage: ${CLIENT_BIN} start <project or workspace path> [--team <name>] [--mode <mode>] <request>`);
       const state = await api.state();
-      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where);
+      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where, request.cwd);
       if (!place) return fail2(`Orca has no project at ${where}. Add the folder to Orca first; \`orca-ensemble projects\` lists them.`);
       const { project, path, workspaceId } = place;
       const mode = text(flags.mode);
@@ -14067,7 +14191,7 @@ async function handleClient(request, deps) {
       const goal = rest.join(" ").trim();
       if (!where || !goal) return fail2(`Usage: ${CLIENT_BIN} plan <project or workspace path> [--name <name>] [--agent <agent>] [--model <model>] <goal>`);
       const state = await api.state();
-      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where);
+      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where, request.cwd);
       if (!place) return fail2(`Orca has no project at ${where}. Add the folder to Orca first; \`orca-ensemble projects\` lists them.`);
       const language = text(flags.language);
       if (language && !isPromptLanguage(language)) return fail2("--language takes zh, zh-Hant or en.");
@@ -14159,10 +14283,10 @@ ${CLIENT_HELP}`);
 }
 
 // src/worker/client-install.ts
-import { chmodSync, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname as dirname2, join as join8 } from "node:path";
-function writeCurrent(home2, info) {
-  const file = currentFile(home2);
+import { chmodSync, existsSync as existsSync5, lstatSync as lstatSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname as dirname2, join as join8, win32 as win325 } from "node:path";
+function writeCurrent(home, info) {
+  const file = currentFile(home);
   mkdirSync2(dirname2(file), { recursive: true, mode: 448 });
   const temporary = `${file}.${info.pid}.tmp`;
   const record = { socket: info.socket, bin: join8(info.pluginRoot, "bin", CLIENT_BIN), team: join8(info.pluginRoot, "bin", TEAM_BIN), node: info.node, pluginRoot: info.pluginRoot, pid: info.pid, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
@@ -14170,9 +14294,9 @@ function writeCurrent(home2, info) {
 `, { mode: 384 });
   renameSync(temporary, file);
 }
-function removeCurrent(home2, pid) {
+function removeCurrent(home, pid) {
   try {
-    const file = currentFile(home2);
+    const file = currentFile(home);
     if (JSON.parse(readFileSync3(file, "utf8")).pid === pid) unlinkSync(file);
   } catch {
   }
@@ -14191,6 +14315,7 @@ var CLIENT_SCRIPT = [
   ""
 ].join("\n");
 var SHIM_MARKER = "# Installed by the Ensemble plugin";
+var CMD_MARKER = "rem Installed by the Ensemble plugin";
 function shellQuote2(value) {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
@@ -14213,8 +14338,8 @@ function teamScript(fallback) {
     ""
   ].join("\n");
 }
-function installClientCommand(home2) {
-  const dir = join8(home2, ".local", "bin");
+function installClientCommand(home) {
+  const dir = join8(home, ".local", "bin");
   mkdirSync2(dir, { recursive: true });
   const path = join8(dir, CLIENT_BIN);
   writeFileSync(path, CLIENT_SCRIPT, { mode: 493 });
@@ -14230,13 +14355,14 @@ function mayWriteShim(path) {
   }
   if (!stat2.isFile()) return false;
   try {
-    return (readFileSync3(path, "utf8").split("\n")[1] ?? "").startsWith(SHIM_MARKER);
+    const second = readFileSync3(path, "utf8").split("\n")[1] ?? "";
+    return second.startsWith(SHIM_MARKER) || second.startsWith(CMD_MARKER);
   } catch {
     return false;
   }
 }
-function installAgentTeamCommand(home2, fallback = "") {
-  const dir = join8(home2, ".local", "bin");
+function installAgentTeamCommand(home, fallback = "") {
+  const dir = join8(home, ".local", "bin");
   mkdirSync2(dir, { recursive: true });
   const path = join8(dir, TEAM_BIN);
   if (!mayWriteShim(path)) return null;
@@ -14244,18 +14370,42 @@ function installAgentTeamCommand(home2, fallback = "") {
   chmodSync(path, 493);
   return path;
 }
+function batchPath(path, home) {
+  const own2 = path.toLowerCase().startsWith(`${home.toLowerCase()}\\`);
+  const rest = (own2 ? path.slice(home.length) : path).replace(/%/g, "%%");
+  return /^[\x20-\x7e]*$/.test(rest) ? `${own2 ? "%USERPROFILE%" : ""}${rest}` : null;
+}
+function installCmdCommand(home, pluginRoot2, command, node2) {
+  const dir = join8(home, ".local", "bin");
+  const path = join8(dir, `${command}.cmd`);
+  const user = win325.normalize(home);
+  const root = batchPath(win325.normalize(pluginRoot2), user);
+  const runtime = batchPath(win325.normalize(node2), user);
+  if (root === null || !mayWriteShim(path)) return null;
+  const text2 = readFileSync3(join8(pluginRoot2, "bin", `${command}.cmd`), "utf8").replace("@echo off\r\n", () => `@echo off\r
+${CMD_MARKER} for Orca, which writes it again when it starts.\r
+`).replace("setlocal\r\n", () => `setlocal\r
+${runtime === null ? "" : `if not defined AGENT_TEAM_NODE set "AGENT_TEAM_NODE=${runtime}"\r
+`}`).replace("%~dp0..", () => root);
+  mkdirSync2(dir, { recursive: true });
+  if (!existsSync5(path) || readFileSync3(path, "utf8") !== text2) writeFileSync(path, text2);
+  return path;
+}
+function refreshClientCmd(home, pluginRoot2, node2) {
+  if (existsSync5(join8(home, ".local", "bin", `${CLIENT_BIN}.cmd`))) installCmdCommand(home, pluginRoot2, CLIENT_BIN, node2);
+}
 
 // src/worker/listen.ts
-import { chmodSync as chmodSync2, existsSync as existsSync5, lstatSync as lstatSync3, mkdirSync as mkdirSync3, statSync, unlinkSync as unlinkSync2 } from "node:fs";
+import { chmodSync as chmodSync2, existsSync as existsSync6, lstatSync as lstatSync3, mkdirSync as mkdirSync3, statSync, unlinkSync as unlinkSync2 } from "node:fs";
 import { connect } from "node:net";
-import { homedir as homedir4 } from "node:os";
+import { homedir as homedir5 } from "node:os";
 import { dirname as dirname3, sep } from "node:path";
-function privateSocketFolder(path, uid = process.getuid?.(), home2 = homedir4()) {
+function privateSocketFolder(path, uid = process.getuid?.(), home = homedir5()) {
   if (path.startsWith("\\\\")) return null;
   const dir = dirname3(path);
   try {
     mkdirSync3(dir, { recursive: true, mode: 448 });
-    const stat2 = dir.startsWith(home2 + sep) ? statSync(dir) : lstatSync3(dir);
+    const stat2 = dir.startsWith(home + sep) ? statSync(dir) : lstatSync3(dir);
     if (!stat2.isDirectory()) return `${dir} is not a folder`;
     if (uid !== void 0 && stat2.uid !== uid) return `${dir} belongs to another user`;
     if ((stat2.mode & 63) !== 0) chmodSync2(dir, 448);
@@ -14307,16 +14457,16 @@ function listenWhenFree(server, path, log, attempts = 60, delayMs = 1e3) {
     const owner = socketOwner(path);
     if (owner === "foreign") return log(`agent-team socket: ${path} belongs to another user; not serving it`);
     if (owner === "none") {
-      if (existsSync5(path)) return log(`agent-team socket: ${path} is not a socket; not serving it`);
+      if (existsSync6(path)) return log(`agent-team socket: ${path} is not a socket; not serving it`);
       return void server.listen(path);
     }
-    const probe = connect(path);
-    probe.once("connect", () => {
-      probe.destroy();
+    const probe2 = connect(path);
+    probe2.once("connect", () => {
+      probe2.destroy();
       later();
     });
-    probe.once("error", (error2) => {
-      probe.destroy();
+    probe2.once("error", (error2) => {
+      probe2.destroy();
       if (closed) return;
       if (error2.code !== "ECONNREFUSED" && error2.code !== "ENOENT") return later();
       try {
@@ -14331,7 +14481,7 @@ function listenWhenFree(server, path, log, attempts = 60, delayMs = 1e3) {
 
 // src/worker/migrate.ts
 import { mkdirSync as mkdirSync4 } from "node:fs";
-import { readdir as readdir3, readFile as readFile5, rename as rename2, stat, writeFile as writeFile4 } from "node:fs/promises";
+import { readdir as readdir3, readFile as readFile6, stat } from "node:fs/promises";
 import { basename, join as join9 } from "node:path";
 var SECTIONS = ["leads", "members", "launches", "planners"];
 var ADOPTED = "adopted.json";
@@ -14342,13 +14492,8 @@ function parse2(text2) {
     return null;
   }
 }
-var readText = (file) => readFile5(file, "utf8").catch(() => "");
+var readText = (file) => readFile6(file, "utf8").catch(() => "");
 var readJson = async (file) => parse2(await readText(file));
-async function writeAtomic2(file, text2) {
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile4(temp, text2);
-  await rename2(temp, file);
-}
 var modified = (file) => stat(file).then((info) => info.mtimeMs, () => 0);
 async function adoptEarlierState(dir, earlier) {
   mkdirSync4(join9(dir, "runs"), { recursive: true });
@@ -14361,7 +14506,7 @@ async function adoptEarlierState(dir, earlier) {
   }
   if (!found.length) return [];
   found.sort((a, b) => b.at - a.at);
-  const index = { leads: {}, members: {}, launches: {}, planners: {}, ...await readJson(join9(dir, "index.json")) };
+  const index = { leads: {}, members: {}, launches: {}, planners: {}, ...await readJsonOrSetAside(join9(dir, "index.json")) };
   for (const { folder } of found) {
     const theirs = await readJson(join9(folder, "index.json"));
     for (const section of SECTIONS) {
@@ -14374,12 +14519,12 @@ async function adoptEarlierState(dir, earlier) {
       if (!run) continue;
       const ours = await readJson(join9(dir, "runs", name2));
       if (ours && (ours.updatedAt ?? "") >= (run.updatedAt ?? "")) continue;
-      await writeAtomic2(join9(dir, "runs", name2), text2);
+      await writeAtomic(join9(dir, "runs", name2), text2);
     }
     adopted.add(basename(folder));
   }
-  await writeAtomic2(join9(dir, "index.json"), JSON.stringify(index, null, 2) + "\n");
-  await writeAtomic2(join9(dir, ADOPTED), JSON.stringify({ folders: [...adopted].sort() }, null, 2) + "\n");
+  await writeAtomic(join9(dir, "index.json"), JSON.stringify(index, null, 2) + "\n");
+  await writeAtomic(join9(dir, ADOPTED), JSON.stringify({ folders: [...adopted].sort() }, null, 2) + "\n");
   return found.map((entry) => entry.folder);
 }
 
@@ -14406,14 +14551,18 @@ async function activate(orca2) {
   await store2.load();
   adapter.consumePendingLaunch = (id) => store2.takeLaunch(id);
   const teamBin = join10(pluginRoot, "bin", TEAM_BIN);
+  const installTeamShim = () => {
+    const shim = installAgentTeamCommand(homedir6(), teamBin);
+    if (process.platform !== "win32" || !shim) return shim;
+    return installCmdCommand(homedir6(), pluginRoot, TEAM_BIN, process.execPath) && shim;
+  };
   let teamShim = null;
-  if (process.platform !== "win32") {
-    try {
-      teamShim = installAgentTeamCommand(homedir5(), teamBin);
-      if (!teamShim) orca2.log(`leaving ${join10(homedir5(), ".local", "bin", TEAM_BIN)} alone: it is not the Ensemble plugin's shim, so chats use the full path`);
-    } catch (error2) {
-      orca2.log(`installing agent-team in ~/.local/bin: ${String(error2)}`);
-    }
+  try {
+    teamShim = installTeamShim();
+    if (!teamShim) orca2.log(`leaving ${join10(homedir6(), ".local", "bin", TEAM_BIN)} alone: it is not the Ensemble plugin's shim, so chats use the full path`);
+    if (process.platform === "win32") refreshClientCmd(homedir6(), pluginRoot, process.execPath);
+  } catch (error2) {
+    orca2.log(`installing agent-team in ~/.local/bin: ${String(error2)}`);
   }
   initCollaboration(adapter, store2, (lead) => teamOfLead(orca2, lead), teamBin, teamShim, async () => (await settings()).runTitleInTabs);
   const problems = [];
@@ -14474,7 +14623,7 @@ async function activate(orca2) {
   });
   orca2.events.on("workspace.removed", (payload) => {
     void (async () => {
-      for (const lead of store2.leads()) if (lead.path === payload.path && !lead.endedAt) await endLead(lead.terminalId, "gone");
+      for (const lead of store2.leads()) if (!lead.endedAt && inWorkspace(lead, payload)) await endLead(lead.terminalId, "gone");
     })();
   });
   const hookDeps = {
@@ -14515,24 +14664,27 @@ async function activate(orca2) {
   orca2.commands.register("ensemble.installCommand", async () => {
     const lang = languageFromLocale(locale);
     let path;
+    let cmdProblem = "";
     try {
-      path = installClientCommand(homedir5());
+      path = installClientCommand(homedir6());
+      if (process.platform === "win32") {
+        const cmd = installCmdCommand(homedir6(), pluginRoot, CLIENT_BIN, process.execPath);
+        if (cmd) path = cmd;
+        else cmdProblem = inLanguage(lang, `It runs in Git Bash only: ${path}.cmd, for PowerShell and cmd, was not written (another file is there, or the plugin's path has characters a batch file can't hold).`, `它只能在 Git Bash 里运行：供 PowerShell 和 cmd 使用的 ${path}.cmd 没有写入（那里已有别的文件，或插件路径含有批处理文件无法表示的字符）。`, `它只能在 Git Bash 裡執行：供 PowerShell 和 cmd 使用的 ${path}.cmd 沒有寫入（那裡已有別的檔案，或外掛路徑含有批次檔無法表示的字元）。`);
+      }
     } catch (error2) {
       return inLanguage(lang, `Could not install the command: ${String(error2)}`, `安装失败：${String(error2)}`, `安裝失敗：${String(error2)}`);
     }
     let team = null;
     let teamProblem = null;
-    if (process.platform !== "win32") {
-      try {
-        team = installAgentTeamCommand(homedir5(), join10(pluginRoot, "bin", TEAM_BIN));
-        if (!team) teamProblem = inLanguage(lang, "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).", "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。", "沒有改動已有的 ~/.local/bin/agent-team（它不是本外掛的 shim）。");
-      } catch (error2) {
-        teamProblem = inLanguage(lang, `agent-team was not installed: ${String(error2)}.`, `agent-team 未安装：${String(error2)}。`, `agent-team 未安裝：${String(error2)}。`);
-      }
+    try {
+      team = installTeamShim();
+      if (!team) teamProblem = inLanguage(lang, "Left the existing ~/.local/bin/agent-team alone (it is not this plugin's shim).", "没有改动已有的 ~/.local/bin/agent-team（它不是本插件的 shim）。", "沒有改動已有的 ~/.local/bin/agent-team（它不是本外掛的 shim）。");
+    } catch (error2) {
+      teamProblem = inLanguage(lang, `agent-team was not installed: ${String(error2)}.`, `agent-team 未安装：${String(error2)}。`, `agent-team 未安裝：${String(error2)}。`);
     }
     const installed = inLanguage(lang, `Installed ${path}${team ? ` and ${team}` : ""}. Other agents and shells can run \`${CLIENT_BIN} help\` to drive teams (with ~/.local/bin on the PATH, or by its full path).`, `已安装 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或终端可以运行 \`${CLIENT_BIN} help\` 来驱动团队（需要 ~/.local/bin 在 PATH 上，否则用完整路径）。`, `已安裝 ${path}${team ? ` 和 ${team}` : ""}。其他 agent 或終端可以執行 \`${CLIENT_BIN} help\` 來驅動團隊（需要 ~/.local/bin 在 PATH 上，否則用完整路徑）。`);
-    if (!teamProblem) return installed;
-    return isChinese(lang) ? `${installed}${teamProblem}` : `${installed} ${teamProblem}`;
+    return [installed, cmdProblem, teamProblem].filter(Boolean).join(isChinese(lang) ? "" : " ");
   });
   orca2.commands.register("ensemble.startHere", async () => {
     await orca2.host.call("commands.run", { action: "sidebar.right.toggle" }).catch(() => void 0);
@@ -14548,7 +14700,7 @@ async function activate(orca2) {
   const server = serveShim(ownSocket, serve, log);
   const bridges = [...new Set(earlier.map((root) => socketPath(root)))].filter((path) => path !== ownSocket).map((path) => serveShim(path, serve, log, { takeOver: false }));
   try {
-    writeCurrent(homedir5(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
+    writeCurrent(homedir6(), { socket: socketPath(pluginRoot), pluginRoot, node: process.execPath, pid: process.pid });
   } catch {
   }
   const stopSweep = startSweep();
@@ -14584,7 +14736,7 @@ async function activate(orca2) {
     clearInterval(liveness);
     server.close();
     for (const bridge of bridges) bridge.close();
-    removeCurrent(homedir5(), process.pid);
+    removeCurrent(homedir6(), process.pid);
   });
 }
 var deactivateHandlers = [];
