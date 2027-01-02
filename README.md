@@ -73,7 +73,7 @@ Everything the team does is recorded as a **data flow**: who wrote into which pa
 
 ### Drive it from other agents (`orca-ensemble`)
 
-Any agent or shell on the same Mac, inside Orca or not (Claude Code, Codex, a script), can run tasks through a team with the `orca-ensemble` command. Run **Ensemble: Install the orca-ensemble command** in Orca's command palette once: it writes `~/.local/bin/orca-ensemble`, which always runs the plugin Orca is running now, even after updates.
+Any agent or shell on the same computer, inside Orca or not (Claude Code, Codex, a script), can run tasks through a team with the `orca-ensemble` command. Run **Ensemble: Install the orca-ensemble command** in Orca's command palette once: it writes `~/.local/bin/orca-ensemble`, which always runs the plugin Orca is running now, even after updates. On Windows it writes `orca-ensemble.cmd` beside it, for PowerShell and cmd.
 
 ```sh
 orca-ensemble projects                                   # Orca's projects, their teams, the presets
@@ -231,7 +231,7 @@ Versions: each release is a git tag `vX.Y.Z`, the version in `orca-plugin.json` 
 
 ### 让其他 agent 来驱动（`orca-ensemble`）
 
-同一台 Mac 上的任何 agent 或终端，无论在不在 Orca 里（Claude Code、Codex、脚本），都可以用 `orca-ensemble` 命令通过团队执行任务。在 Orca 命令面板里运行一次 **Ensemble: Install the orca-ensemble command**：它会写入 `~/.local/bin/orca-ensemble`，这个命令总是调用 Orca 当前运行的插件，插件更新后也不用重装。
+同一台电脑上的任何 agent 或终端，无论在不在 Orca 里（Claude Code、Codex、脚本），都可以用 `orca-ensemble` 命令通过团队执行任务。在 Orca 命令面板里运行一次 **Ensemble: Install the orca-ensemble command**：它会写入 `~/.local/bin/orca-ensemble`，这个命令总是调用 Orca 当前运行的插件，插件更新后也不用重装。在 Windows 上还会在旁边写入 `orca-ensemble.cmd`，供 PowerShell 和 cmd 使用。
 
 ```sh
 orca-ensemble projects                                   # Orca 里的项目、各自的团队、预设

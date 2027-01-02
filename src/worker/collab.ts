@@ -93,7 +93,17 @@ export function initCollaboration(adapter: OrcaAdapter, runs: Store, readTeam: t
   void detectOrchestration(adapter).then((on) => adapter.orca.log(`[ensemble] Orca orchestration ${on ? "on: members ride Orca's Runs" : "not available: members are dispatched by the plugin"}`)).catch(() => undefined);
   adapter.teamBin = teamBin;
   adapter.teamShim = teamShim;
-
+  // A chat's team lead: the chat itself when it leads, else its member's lead.
+  adapter.chatLead = (handle) => (store.lead(handle) ? handle : store.member(handle)?.leadTerminalId ?? null);
+  // Mail to a chat leaves from the team's workspace: the lead's path, else its member's.
+  adapter.chatHome = (handle) => {
+    const member = store.member(handle);
+    return store.lead(handle)?.path ?? (member ? store.lead(member.leadTerminalId)?.path : null) ?? null;
+  };
+  adapter.chatWorkspaceId = (handle) => {
+    const member = store.member(handle);
+    return store.lead(handle)?.workspaceId ?? (member ? store.lead(member.leadTerminalId)?.workspaceId : null) ?? null;
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -376,7 +386,7 @@ export function launchNoteText(agent: string, note: Exclude<LaunchNote, null>, l
  */
 async function attachWorker(ctx: LeadContext, leadId: string, member: { agentId: string; title: string }, spec: MemberSpec | null, lang: PromptLanguage, task?: { title: string; spec: string }, settleIfFinished = true): Promise<{ dispatch: Dispatch | null; note: string | null }> {
   const teamRun = store.leadRun(leadId, true);
-  if (!orchestra?.enabled() || !teamRun || (teamRun.mode !== "delegation" && teamRun.mode !== "swarm")) return { dispatch: null, note: null };
+  if (!orchestra || !teamRun || (teamRun.mode !== "delegation" && teamRun.mode !== "swarm") || !(await orchestra.ready())) return { dispatch: null, note: null };
   // A reused member's earlier dispatch that never settled is closed before the new task gets its own.
   const earlier = store.member(member.agentId);
   if (earlier?.dispatchId) {

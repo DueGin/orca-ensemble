@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Api } from "../src/worker/api";
 import { handleClient, parseArgs, type ClientDeps } from "../src/worker/client";
@@ -32,7 +34,7 @@ const lead = (over: Partial<LeadView> = {}): LeadView => ({
 
 const project: ProjectView = { id: "p1", name: "app", path: "/code/app", kind: "git", hostId: "local", teams: [{ file: ".agents/teams/web.team.json", title: "web", errors: [], mode: "auto" }, { file: ".agents/teams/docs.team.json", title: "docs", errors: [], mode: "delegation" }] };
 
-function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states?: string[]; session?: (calls: number) => LeadView | null; members?: { state: string; collected: boolean }[][]; planners?: { terminalId: string; file: string; goal: string; status: "planning" | "done" | "failed"; errors: string[]; startedAt: string }[][] } = {}) {
+function harness(options: { cwd?: string; workspaces?: { id?: string; path: string; projectId?: string | null }[]; leads?: LeadView[]; projects?: ProjectView[]; states?: string[]; session?: (calls: number) => LeadView | null; members?: { state: string; collected: boolean }[][]; planners?: { terminalId: string; file: string; goal: string; status: "planning" | "done" | "failed"; errors: string[]; startedAt: string }[][] } = {}) {
   const started: StartInput[] = [];
   const planned: Record<string, unknown>[] = [];
   const sent: [string, string][] = [];
@@ -73,13 +75,13 @@ function harness(options: { leads?: LeadView[]; projects?: ProjectView[]; states
     lastReply: async () => "Done: added the toggle.",
     send: async (id, text) => (sent.push([id, text]), true),
     state: () => states[Math.min(stateCalls++, states.length - 1)] ?? null,
-    workspaces: async () => [{ path: "/code/app", projectId: "p1" }, { path: "/wt/feature", projectId: "p1" }],
+    workspaces: async () => options.workspaces ?? [{ path: "/code/app", projectId: "p1" }, { path: "/wt/feature", projectId: "p1" }],
     sleep: async (ms) => {
       clock += ms;
     },
     now: () => clock,
   };
-  const run = (command: string, ...args: string[]) => handleClient({ command, input: { args }, terminalId: null, workspaceId: null, userDataPath: null, cwd: "/", client: true }, deps);
+  const run = (command: string, ...args: string[]) => handleClient({ command, input: { args }, terminalId: null, workspaceId: null, userDataPath: null, cwd: options.cwd ?? "/", client: true }, deps);
   return { run, started, sent, planned };
 }
 
@@ -150,6 +152,47 @@ describe("starting a team session", () => {
     expect((await run("start", "/code/app", "--team", "web", "--mode", "solo", "Do it")).isError).toBe(true);
     expect((await run("start", "/code/app", "--team", "web")).text).toContain("Usage");
     expect(started).toEqual([]);
+  });
+});
+
+describe("naming the project by its folder", () => {
+  const windows = {
+    projects: [{ ...project, path: "C:\\Code\\app" }, { ...project, id: "p2", name: "app-two", path: "C:\\Code\\app-two" }],
+    workspaces: [{ path: "C:\\Code\\app", projectId: "p1" }, { path: "D:/worktrees/feature", projectId: "p1" }],
+  };
+  const startedIn = async (given: string, options: Parameters<typeof harness>[0]) => {
+    const { run, started } = harness(options);
+    const answer = await run("start", given, "--team", "web", "Do it");
+    return answer.isError ? answer.text : started[0]!.workspacePath;
+  };
+
+  it("finds a Windows folder in any case, with either separator and with one at the end", async () => {
+    for (const given of ["C:\\Code\\app", "c:\\code\\APP\\", "C:/Code/app/", "C:\\Code\\app\\src\\ui"]) expect(await startedIn(given, windows)).toBe("C:\\Code\\app");
+    expect(await startedIn("d:\\Worktrees\\feature\\src", windows)).toBe("D:/worktrees/feature");
+    // A name that only begins the same is another folder.
+    expect(await startedIn("C:\\Code\\app-two", windows)).toBe("C:\\Code\\app-two");
+    expect(await startedIn("C:\\Code\\application", windows)).toContain("Orca has no project at");
+  });
+
+  it("starts ., ./ and ../ at the folder the command ran in, not the plugin's", async () => {
+    expect(await startedIn(".", { ...windows, cwd: "C:\\Code\\app\\src" })).toBe("C:\\Code\\app");
+    expect(await startedIn("..\\app-two", { ...windows, cwd: "C:\\Code\\app" })).toBe("C:\\Code\\app-two");
+    expect(await startedIn("../elsewhere", { ...windows, cwd: "C:\\Code\\app" })).toContain("Orca has no project at");
+  });
+
+  it.skipIf(process.platform === "win32")("starts . at the folder the command ran in on macOS and Linux, where case counts", async () => {
+    expect(await startedIn(".", { cwd: "/code/app/src" })).toBe("/code/app");
+    expect(await startedIn("../feature", { cwd: "/wt/other" })).toBe("/wt/feature");
+    expect(await startedIn("/Code/app", {})).toContain("Orca has no project at");
+  });
+
+  it("takes ~ for the user's home folder", async () => {
+    const own = join(homedir(), "ensemble-no-such-folder");
+    expect(await startedIn("~/ensemble-no-such-folder/src", { projects: [{ ...project, path: own }], workspaces: [{ path: own, projectId: "p1" }] })).toBe(own);
+  });
+
+  it("still takes a project's name", async () => {
+    expect(await startedIn("app-two", windows)).toBe("C:\\Code\\app-two");
   });
 });
 
@@ -281,7 +324,8 @@ describe("talking to a session", () => {
 });
 
 describe("the command installed in ~/.local/bin", () => {
-  it("runs the orca-ensemble of the plugin Orca runs now, with its socket and Node", async () => {
+  // These run the scripts with /bin/sh and check file modes; Windows has neither (see windows.test.ts for its commands).
+  it.skipIf(process.platform === "win32")("runs the orca-ensemble of the plugin Orca runs now, with its socket and Node", async () => {
     const { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, statSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
@@ -320,7 +364,7 @@ describe("the command installed in ~/.local/bin", () => {
     }
   });
 
-  it("leaves a file it did not write, never follows a symlink, and never runs ./agent-team", async () => {
+  it.skipIf(process.platform === "win32")("leaves a file it did not write, never follows a symlink, and never runs ./agent-team", async () => {
     const { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync, symlinkSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");

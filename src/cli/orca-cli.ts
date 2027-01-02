@@ -19,7 +19,7 @@ export function orcaCli(): string {
 export function runOrca(args: string[], timeoutMs: number): Promise<{ ok: boolean; result?: unknown; error?: string; code?: string }> {
   return new Promise((resolve) => {
     try {
-      execFile(orcaCli(), [...args, "--json"], { env: process.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+      execFile(orcaCli(), [...args, "--json"], { env: process.env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
         let parsed: { ok?: boolean; result?: unknown; error?: { message?: string; code?: string } } | null = null;
         try {
           // Some commands print progress before the JSON: take the last JSON object.

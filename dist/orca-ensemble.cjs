@@ -51,6 +51,17 @@ function runningSocket(home = (0, import_node_os.homedir)()) {
   }
 }
 
+// src/cli/time-limit.ts
+function timeLimit(args) {
+  const valueOf = (flag) => {
+    const at = args.findIndex((item) => item === flag || item.startsWith(`${flag}=`));
+    if (at < 0) return Number.NaN;
+    return Number(args[at] === flag ? args[at + 1] : args[at].slice(flag.length + 1));
+  };
+  const asked = [valueOf("--timeout"), valueOf("--wait")].find((seconds) => Number.isFinite(seconds) && seconds > 0) ?? 540;
+  return (asked + 120) * 1e3;
+}
+
 // src/cli/orca-ensemble.ts
 function pluginRoot() {
   try {
@@ -142,14 +153,8 @@ async function main() {
   const dash = args.indexOf("-");
   if (dash >= 0) args.splice(dash, 1, (await readStdin()).trim());
   const paths = socketsOf(named);
-  const valueOf = (flag) => {
-    const at = args.indexOf(flag);
-    return at >= 0 ? Number(args[at + 1]) : Number.NaN;
-  };
-  const asked = Number.isFinite(valueOf("--timeout")) ? valueOf("--timeout") : valueOf("--wait");
-  const timeoutMs = ((Number.isFinite(asked) && asked > 0 ? asked : 540) + 120) * 1e3;
   const request = { command, input: { args }, terminalId: null, workspaceId: null, userDataPath: process.env.ORCA_USER_DATA_PATH ?? null, cwd: process.cwd(), client: true };
-  const answer = await reach(paths, request, timeoutMs);
+  const answer = await reach(paths, request, timeLimit(args));
   if (answer === "unreachable") {
     const message = "orca-ensemble: Orca with the Ensemble plugin is not running (open Orca and enable the plugin in Settings → Plugins).";
     process.stderr.write(json ? `${JSON.stringify({ ok: false, error: message })}

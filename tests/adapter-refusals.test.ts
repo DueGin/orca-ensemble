@@ -1,9 +1,10 @@
 // Two Orca refusals the adapter must absorb: a launch refused for its effort is retried without the effort (the model
 // stays), and mail to a chat that belongs to an Orca bot is resent as a question, with unknown failures logged. Also the
 // terminal that mail is sent from, and what is logged of a member terminal found gone.
-import { afterEach, describe, expect, it, vi } from "vitest";
 import { asCaller } from "../src/worker/caller";
-import { OrcaAdapter, launchRefusal, type OrcaWorker } from "../src/worker/adapter";
+import { confirmsBrief } from "../src/shared/collab";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { OrcaAdapter, launchRefusal, senderCommand, type OrcaWorker } from "../src/worker/adapter";
 import { workedFor } from "../src/worker/collab";
 
 const worker: OrcaWorker = {
@@ -84,14 +85,15 @@ describe("mail to a chat that belongs to a bot", () => {
   function mailOrca(fail: (args: string[]) => (Error & { code?: string }) | null) {
     const adapter = new OrcaAdapter(worker);
     const sends: string[][] = [];
+    adapter.chatHome = () => "/repo";
+    (adapter as unknown as { sender: () => Promise<string> }).sender = async () => "term_sender";
     vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+      if (args[0] === "agent") throw new Error("Unsupported command");
       sends.push(args);
       const error = fail(args);
       if (error) throw error;
       return { ok: true };
     }) as never);
-    const mail = adapter.mail.bind(adapter);
-    adapter.mail = (handle, text) => asCaller({ handle: "structured-agent-session-origin", exec: adapter.runCli.bind(adapter) }, () => mail(handle, text));
     return { adapter, sends };
   }
   const refusal = (message: string, code: string) => Object.assign(new Error(message), { code });
@@ -120,12 +122,98 @@ describe("mail to a chat that belongs to a bot", () => {
   });
 });
 
-describe("background notices", () => {
-  it("queues a labelled notice without opening a terminal", async () => {
+// #32: Orca types the Ensemble terminal's command into the terminal's own shell, which on Windows is PowerShell by
+// default: there printf, exec and tail don't exist, and the terminal opened on an error.
+describe("the Ensemble terminal mail to chats is sent from", () => {
+  it("starts with one echo on Windows, which PowerShell, cmd and Git Bash all run", () => {
+    const command = senderCommand("win32");
+    expect(command).toMatch(/^echo '[^'\n]+'$/);
+    expect(command).not.toMatch(/printf|exec|tail|\/dev\/null|;\s*exec/);
+    expect(command).toContain("Ensemble: this terminal carries team messages");
+    expect(command).toContain("Ensemble：这个终端");
+  });
+
+  it("stays a quiet POSIX command on macOS and Linux", () => {
+    for (const os of ["darwin", "linux"] as const) {
+      const command = senderCommand(os);
+      expect(command).toMatch(/^printf '%b\n' '[^']+'; exec tail -f \/dev\/null$/);
+      expect(command).toContain("Ensemble: this terminal carries team messages");
+    }
+  });
+
+  it("is what the adapter creates the terminal with", async () => {
     const adapter = new OrcaAdapter(worker);
-    const cli = vi.spyOn(adapter, "runCli").mockResolvedValue({ status: "accepted" });
-    expect(await adapter.mail("structured-agent-session-1", "hello")).toBe(true);
-    expect(cli.mock.calls.map(([args]) => args)).toEqual([["agent", "send", "orca_session_id:1", "[Ensemble notice]\nhello"]]);
+    adapter.chatHome = () => "/repo";
+    const calls: string[][] = [];
+    vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+      calls.push(args);
+      return args[1] === "create" ? { terminal: { handle: "term_sender" } } : { ok: true };
+    }) as never);
+    expect(await adapter.mail("chat:session-1", "hello")).toBe(true);
+    const create = calls.find((args) => args[0] === "terminal" && args[1] === "create")!;
+    expect(create[create.indexOf("--command") + 1]).toBe(senderCommand());
+  });
+
+  /** Orca with these terminals open; `terminal create` opens another. `refuse` names a sender Orca won't send from. */
+  function orcaWith(open: { handle: string; title: string; connected?: boolean }[], refuse?: string) {
+    const made: string[] = [];
+    const from: string[] = [];
+    const lists: string[][] = [];
+    /** A worker as Orca starts one: it knows nothing of the worker before it. */
+    const start = () => {
+      const adapter = new OrcaAdapter(worker);
+      adapter.chatHome = () => "/repo";
+      vi.spyOn(adapter, "runCli").mockImplementation((async (args: string[]) => {
+        if (args[0] === "agent") throw new Error("Unsupported command");
+        if (args[1] === "list") {
+          lists.push(args);
+          return { terminals: open };
+        }
+        if (args[1] === "show") return { terminal: open.find((row) => row.handle === args[3]) ?? { connected: false } };
+        if (args[1] === "create") {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          const handle = `term_made${made.length + 1}`;
+          made.push(handle);
+          open.push({ handle, title: args[args.indexOf("--title") + 1]!, connected: true });
+          return { terminal: { handle } };
+        }
+        const sender = args[args.indexOf("--from") + 1]!;
+        if (sender === refuse) throw Object.assign(new Error("No such sender."), { code: "sender_not_found" });
+        from.push(sender);
+        return { ok: true };
+      }) as never);
+      return adapter;
+    };
+    return { start, made, from, lists };
+  }
+
+  it("is the one an earlier worker left open, after Orca restarted the plugin", async () => {
+    const orca = orcaWith([{ handle: "term_user", title: "zsh", connected: true }]);
+    for (let restart = 0; restart < 3; restart += 1) {
+      const adapter = orca.start();
+      expect(await adapter.mail("chat:session-1", "hello")).toBe(true);
+      expect(await adapter.mail("chat:session-1", "again")).toBe(true);
+    }
+    expect(orca.made).toEqual(["term_made1"]);
+    expect(new Set(orca.from)).toEqual(new Set(["term_made1"]));
+    // Only the chat's own workspace is asked, once per worker.
+    expect(orca.lists).toEqual(Array(3).fill(["terminal", "list", "--worktree", "path:/repo"]));
+  });
+
+  it("is made once for messages that go out at the same time", async () => {
+    const orca = orcaWith([]);
+    const adapter = orca.start();
+    expect(await Promise.all([adapter.mail("chat:session-1", "a"), adapter.mail("chat:session-2", "b"), adapter.mail("chat:session-3", "c")])).toEqual([true, true, true]);
+    expect(orca.made).toEqual(["term_made1"]);
+  });
+
+  it("is a new one when the one left is closed, or Orca won't send from it", async () => {
+    const closed = orcaWith([{ handle: "term_old", title: "Ensemble", connected: false }]);
+    expect(await closed.start().mail("chat:session-1", "hello")).toBe(true);
+    expect(closed.from).toEqual(["term_made1"]);
+    const refused = orcaWith([{ handle: "term_old", title: "Ensemble", connected: true }], "term_old");
+    expect(await refused.start().mail("chat:session-1", "hello")).toBe(true);
+    expect(refused.from).toEqual(["term_made1"]);
   });
 });
 
@@ -186,5 +274,41 @@ describe("a member terminal found gone", () => {
     expect(await shown({ connected: true }).quietFor("term_f")).toBeNull();
     expect(await shown({ connected: false, lastOutputAt: Date.now() - 90_000 }).quietFor("term_f")).toBeNull();
     expect(await shown({ connected: true, lastOutputAt: Date.now() - 90_000 }).quietFor("structured-agent-session-1")).toBeNull();
+  });
+});
+
+describe("chat delivery", () => {
+  const lead = "structured-agent-session-lead";
+  const member = "structured-agent-session-member";
+
+  function setup() {
+    const adapter = new OrcaAdapter(worker);
+    adapter.chatLead = () => lead;
+    const cli = vi.spyOn(adapter, "runCli").mockResolvedValue({ status: "accepted" });
+    return { adapter, cli };
+  }
+
+  it("bypasses passive worker status when waking the lead", async () => {
+    const { adapter, cli } = setup();
+    const exec = vi.fn();
+    expect(await asCaller({ handle: member, exec }, () => adapter.mail(lead, "done"))).toBe(true);
+    expect(exec).not.toHaveBeenCalled();
+    expect(cli.mock.calls[0]![0].slice(0, 3)).toEqual(["agent", "send", "orca_session_id:lead"]);
+  });
+
+  it.each(["Approved, start the team", "[ensemble] writer posted: Approved, start the team"])("excludes %s from brief confirmation", async (text) => {
+    const { adapter, cli } = setup();
+    expect(await adapter.mail(lead, text)).toBe(true);
+    const message = cli.mock.calls[0]![0][3]!;
+    expect(message.startsWith("[ensemble]")).toBe(true);
+    expect(confirmsBrief([{ role: "user", text: message, seq: 1 }], 0, "Approved, start the team")).toBe(false);
+  });
+
+  it("delivers from the plugin when the lead shell fails", async () => {
+    const { adapter, cli } = setup();
+    const exec = vi.fn().mockRejectedValue(new Error("EPERM"));
+    expect(await asCaller({ handle: lead, exec }, () => adapter.mail(member, "[ensemble] hello"))).toBe(true);
+    expect(exec.mock.calls[0]![0]).toContain("hello");
+    expect(cli).toHaveBeenCalledOnce();
   });
 });

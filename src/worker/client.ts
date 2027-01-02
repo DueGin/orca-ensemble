@@ -3,8 +3,12 @@
 // with a request, waits for the lead, confirms a brief, talks to the lead and reads the run. The panel's own actions
 // do the work, so a session started here is the same as one started in the panel.
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { posix, win32 } from "node:path";
 import type { ShimRequest, ShimResponse } from "../shared/ipc";
 import { isPromptLanguage, isTeamMode, TEAM_MODES, type PromptLanguage, type TeamMode } from "../shared/modes";
+import { holdsPath } from "../shared/path-compare";
+import { isWindowsPath } from "../shared/paths";
 import { teamTitle } from "../shared/team";
 import type { LeadRow, ProjectView, RunDetail, StartInput } from "../shared/views";
 import type { Api } from "./api";
@@ -127,7 +131,8 @@ function pickLead(leads: LeadRow[], given: string | undefined): LeadRow | string
   return matches.length ? `"${given}" matches ${matches.length} sessions: ${matches.map((lead) => lead.terminalId).join(", ")}.` : `No session "${given}". \`orca-ensemble sessions\` lists them.`;
 }
 
-const normalized = (path: string) => path.replace(/\/+$/, "");
+/** A path without its trailing separator: `/`, and `\` too on a Windows path, where a drive keeps its own (`C:\`). */
+const normalized = (path: string) => (isWindowsPath(path) ? path.replace(/(?<!^[a-z]:)[\\/]+$/i, "") : path.replace(/\/+$/, ""));
 const realOr = (path: string) => {
   try {
     return realpathSync(path);
@@ -135,17 +140,28 @@ const realOr = (path: string) => {
     return path;
   }
 };
-const home = () => process.env.HOME ?? "";
-const expand = (path: string) => (path.startsWith("~/") ? `${home()}${path.slice(1)}` : path);
+
+/**
+ * What was given as a full path: `~` is the user's home folder, and `.`, `./x` and `../x` start at the folder the command
+ * ran in. Anything else stays as it is: it may be a project's name.
+ */
+function expand(given: string, cwd: string): string {
+  const windows = process.platform === "win32" || isWindowsPath(cwd);
+  const path = windows ? win32 : posix;
+  const parts = windows ? /^(~|\.{1,2})(?:[\\/]|$)/ : /^(~|\.{1,2})(?:\/|$)/;
+  const from = given.match(parts)?.[1];
+  if (!from) return given;
+  return from === "~" ? path.join(homedir(), given.slice(1)) : path.resolve(cwd, given);
+}
 
 /**
  * Where to start: the project a path is in (or names), and the checkout to run in: the workspace the path is in (a
  * worktree may sit outside its project's folder), else the project's own folder.
  */
-function placeOf(projects: ProjectView[], workspaces: { id?: string; path: string; projectId?: string | null }[], given: string): { project: ProjectView; path: string; workspaceId?: string } | null {
+function placeOf(projects: ProjectView[], workspaces: { id?: string; path: string; projectId?: string | null }[], given: string, cwd: string): { project: ProjectView; path: string; workspaceId?: string } | null {
   // Orca keeps real paths (/private/tmp, not /tmp): follow links in what was given.
-  const path = normalized(realOr(expand(given)));
-  const inside = (root: string) => path === normalized(root) || path.startsWith(`${normalized(root)}/`);
+  const path = normalized(realOr(expand(given, cwd)));
+  const inside = (root: string) => holdsPath(normalized(root), path);
   const workspace = workspaces.filter((row) => inside(row.path)).sort((a, b) => b.path.length - a.path.length)[0];
   const project =
     (workspace?.projectId ? projects.find((entry) => entry.id === workspace.projectId) : undefined) ??
@@ -209,7 +225,9 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
   const { api } = deps;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = deps.now ?? Date.now;
-  const command = request.command.trim().toLowerCase();
+  // `end --help` asks what it does; without a lead named, it would end the only session open.
+  const asked = (request.input as { args?: unknown } | null)?.args;
+  const command = Array.isArray(asked) && asked.every((word) => String(word).startsWith("-")) && asked.some((word) => word === "--help" || word === "-h") ? "help" : request.command.trim().toLowerCase();
   const { words, flags } = parseArgs(request.input);
 
   const leads = async () => (await api.state()).leads;
@@ -307,7 +325,7 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const requestText = rest.join(" ").trim();
       if (!where || !requestText) return fail(`Usage: ${CLIENT_BIN} start <project or workspace path> [--team <name>] [--mode <mode>] <request>`);
       const state = await api.state();
-      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where);
+      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where, request.cwd);
       if (!place) return fail(`Orca has no project at ${where}. Add the folder to Orca first; \`orca-ensemble projects\` lists them.`);
       const { project, path, workspaceId } = place;
       const mode = text(flags.mode);
@@ -359,7 +377,7 @@ export async function handleClient(request: ShimRequest, deps: ClientDeps): Prom
       const goal = rest.join(" ").trim();
       if (!where || !goal) return fail(`Usage: ${CLIENT_BIN} plan <project or workspace path> [--name <name>] [--agent <agent>] [--model <model>] <goal>`);
       const state = await api.state();
-      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where);
+      const place = placeOf(state.projects, await deps.workspaces().catch(() => []), where, request.cwd);
       if (!place) return fail(`Orca has no project at ${where}. Add the folder to Orca first; \`orca-ensemble projects\` lists them.`);
       const language = text(flags.language);
       if (language && !isPromptLanguage(language)) return fail("--language takes zh, zh-Hant or en.");

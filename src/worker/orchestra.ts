@@ -52,14 +52,39 @@ export function orchestrationSupported(adapter?: OrcaAdapter): boolean {
   return adapter ? (probedFor === adapter ? supported ?? false : false) : supported ?? false;
 }
 
-/** Asks the CLI once whether it has `orchestration worker-start`; cached for the adapter's lifetime. */
-export async function detectOrchestration(adapter: OrcaAdapter): Promise<boolean> {
-  if (probedFor === adapter && supported !== null) return supported;
+/** The probe under way, and the adapter it asks: callers that come meanwhile wait for the same answer. */
+let probing: { adapter: OrcaAdapter; answer: Promise<boolean> } | null = null;
+
+/**
+ * Asks the CLI whether it has `orchestration worker-start`. Its answer, yes or no, is kept for the adapter's lifetime. No
+ * answer (the call timed out on a busy machine, or didn't start) is not a no: it is false for now, and the next caller
+ * asks again. Kept, it turned Orca's orchestration off until the plugin restarted.
+ */
+export function detectOrchestration(adapter: OrcaAdapter): Promise<boolean> {
+  if (probedFor === adapter && supported !== null) return Promise.resolve(supported);
+  if (probing?.adapter === adapter) return probing.answer;
+  const mine = { adapter, answer: probe(adapter).finally(() => { if (probing === mine) probing = null; }) };
+  probing = mine;
+  return mine.answer;
+}
+
+async function probe(adapter: OrcaAdapter): Promise<boolean> {
   const asked = generation;
-  // Help prints text, not JSON: ask for the exit code, not a parsed answer.
-  const answer = await adapter.rawCli(["orchestration", "worker-start", "--help"], 20_000).then(() => true, () => false);
+  let answer: boolean;
+  try {
+    // Help prints text, not JSON: ask for the exit code, not a parsed answer.
+    await adapter.rawCli(["orchestration", "worker-start", "--help"], 20_000);
+    answer = true;
+  } catch (error) {
+    // An exit code is the CLI's own no: an older Orca doesn't know the command.
+    if (typeof (error as { code?: unknown }).code !== "number") {
+      console.error(`[ensemble] Orca did not say whether it has orchestration, so it is asked again when a member starts: ${(error as Error).message}`);
+      return false;
+    }
+    answer = false;
+  }
   // A session that was reset (or replaced) while the probe ran doesn't get the answer kept.
-  if (asked !== generation) return false;
+  if (asked !== generation || probing?.adapter !== adapter) return false;
   supported = answer;
   probedFor = adapter;
   return answer;
@@ -68,6 +93,7 @@ export async function detectOrchestration(adapter: OrcaAdapter): Promise<boolean
 export function resetOrchestrationSupport(): void {
   supported = null;
   probedFor = null;
+  probing = null;
   generation += 1;
 }
 
@@ -92,6 +118,11 @@ export class Orchestra {
 
   enabled(): boolean {
     return orchestrationSupported(this.adapter);
+  }
+
+  /** Like `enabled`, but first waits for the probe under way, and asks again when the last one got no answer. */
+  ready(): Promise<boolean> {
+    return detectOrchestration(this.adapter);
   }
 
   /** Whether Orca's orchestration holds a dispatch for this member, so it can be asked about and stopped through. */
