@@ -135,8 +135,9 @@ function batchPath(path: string, home: string): string | null {
 export function installCmdCommand(home: string, pluginRoot: string, command: string, node: string): string | null {
   const dir = join(home, ".local", "bin");
   const path = join(dir, `${command}.cmd`);
-  const root = batchPath(win32.normalize(pluginRoot), home);
-  const runtime = batchPath(win32.normalize(node), home);
+  const user = win32.normalize(home);
+  const root = batchPath(win32.normalize(pluginRoot), user);
+  const runtime = batchPath(win32.normalize(node), user);
   if (root === null || !mayWriteShim(path)) return null;
   const text = readFileSync(join(pluginRoot, "bin", `${command}.cmd`), "utf8")
     .replace("@echo off\r\n", () => `@echo off\r\n${CMD_MARKER} for Orca, which writes it again when it starts.\r\n`)
